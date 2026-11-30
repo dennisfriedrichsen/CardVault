@@ -569,8 +569,13 @@ private struct ProgressPanel: View {
 
     var body: some View {
         Panel(title: "Progress") {
-            Text(estimates ?? "").monospacedDigit()
-                .accessibilityLabel(estimates.map { "Estimated performance: \($0)" } ?? "")
+            if let summary {
+                Text(summary.text).monospacedDigit()
+                    .accessibilityLabel(summary.spoken)
+            } else {
+                Text(estimates ?? "").monospacedDigit()
+                    .accessibilityLabel(estimates.map { "Estimated performance: \($0)" } ?? "")
+            }
         } content: {
             VStack(alignment: .leading, spacing: 6) {
                 bar("Copy", model.copyProgress)
@@ -633,6 +638,25 @@ private struct ProgressPanel: View {
         let parts = [rateText(running), remainingText(running)].compactMap { $0 }
         guard !parts.isEmpty else { return nil }
         return "Estimated · " + parts.joined(separator: " · ")
+    }
+
+    /// Measured, not estimated, so it takes the estimate's place only once the
+    /// run is over. A conflict pause has no timings: it stopped before
+    /// verification, and a copy time alone would read as a finished transfer.
+    private var summary: (text: String, spoken: String)? {
+        guard !isStopped, let timings = model.outcome?.timings else { return nil }
+        let total = Self.durationText(timings.total)
+        let copy = Self.durationText(timings.copy)
+        let verify = Self.durationText(timings.verify)
+        return ("Took \(total) · Copy \(copy) · Verify \(verify)",
+                "Transfer took \(total). Copying took \(copy), verifying took \(verify).")
+    }
+
+    private static func durationText(_ duration: Duration) -> String {
+        guard duration >= .seconds(1) else { return "<1s" }
+        let seconds = min(duration.components.seconds, 60 * 60 * 99)
+        return Duration.seconds(seconds)
+            .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
     }
 
     /// Photo bytes, not work bytes: with two destinations the work rate is three
