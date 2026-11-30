@@ -185,6 +185,35 @@ within run-to-run noise (dual-destination: 1.5–3.9 s before, 1.9–3.1 s after
 Both destinations of that benchmark sit on the same fast flash, which is the case
 this change helps least; the network table above is where it shows.
 
+## Verification reads the device, not the cache
+
+A copy's pages stay in the unified buffer cache after it is written. If
+verification finds them there, it is served from memory. That proves the kernel
+holds the right bytes, but it says nothing about the disk, its controller, or
+the cable. `VerificationCacheProbe` (opt-in, see the file for its variables)
+measures this with `mincore` and read timing, on an M1 with 8 GB of RAM and a
+UHS-I card in a USB-C reader:
+
+| | Result |
+| --- | --- |
+| Fresh copy resident in memory, ordinary writes | 100% of every file |
+| Resident when the separate verify phase reached it, 3 GB transfer | 0%, on the external and internal SSD alike |
+| Resident at verification, 311 MB transfer | 0%, or the last 15% of the bytes in one of two runs |
+| `F_NOCACHE` set on the *read* of a resident file | still read from memory, 6–7 GB/s |
+| Fresh copy resident after an `F_NOCACHE` *write* | 0% |
+| Copy rate from the card, ordinary vs `F_NOCACHE` writes | 168–221 vs 211–229 MB/s; the reader is the limit |
+| Write rate to the external SSD, sources already in memory | 625 vs 450–540 MB/s |
+
+So the separate verify phase was only reaching the disk because there was enough
+other traffic in between to push the copies out of memory. A pipelined verify,
+reading each copy just after it is written, would read memory every time.
+`copyExclusive` now sets `F_NOCACHE` on each destination that `fstatfs` reports
+as `MNT_LOCAL`. That removes the dependence on timing, and at card-reader
+speeds the hint costs nothing. Its cost only appears once a source can feed a
+destination faster than about 450 MB/s. Network mounts are left alone: reopening
+the file is what reaches the server there, and `F_NOCACHE` is no bypass
+([network-destinations.md](network-destinations.md)).
+
 ## What did not change
 
 Copy at 100 percent is a phase boundary, never a result. `TransferProgress`

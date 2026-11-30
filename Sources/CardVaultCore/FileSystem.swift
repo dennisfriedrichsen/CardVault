@@ -266,8 +266,9 @@ public actor LocalFileSystem {
                     throw CocoaError(.fileWriteUnknown)
                 }
                 created = true
-                outputs.append(OpenCopy(slot: slot, url: destination,
-                                        handle: try FileHandle(forWritingTo: destination), fault: fault))
+                let handle = try FileHandle(forWritingTo: destination)
+                Self.keepOutOfCache(handle.fileDescriptor)
+                outputs.append(OpenCopy(slot: slot, url: destination, handle: handle, fault: fault))
             } catch {
                 // Content this copy did not create is never removed.
                 if created { try? fileManager.removeItem(at: destination) }
@@ -345,6 +346,21 @@ public actor LocalFileSystem {
             }
         }
         return failures
+    }
+
+    /// Verification must read a copy from the device. A page this write leaves
+    /// in the unified buffer cache would answer that read from memory instead,
+    /// which proves the kernel holds the right bytes, not the disk. Measured on
+    /// an 8 GB Mac: every fresh copy was fully resident, and F_NOCACHE writes
+    /// left none resident while costing nothing at card-reader speeds.
+    /// Local mounts only: on NFS and SMB the reopen before verification is what
+    /// reaches the server, and F_NOCACHE is no bypass there
+    /// (`Docs/network-destinations.md`). Best effort, because a refused hint
+    /// leaves a copy as trustworthy as it was before this existed.
+    private static func keepOutOfCache(_ descriptor: Int32) {
+        var mount = statfs()
+        guard fstatfs(descriptor, &mount) == 0, mount.f_flags & UInt32(MNT_LOCAL) != 0 else { return }
+        _ = fcntl(descriptor, F_NOCACHE, 1)
     }
 
     /// Writes one chunk, honouring an injected byte budget the way a device
