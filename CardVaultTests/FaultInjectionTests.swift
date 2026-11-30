@@ -493,11 +493,13 @@ struct FaultInjectionTests {
     func terminationAfterCopyBeforeVerificationState() async throws {
         try await withFaultFixture { fixture in
             let before = try await fixture.sourceSnapshot()
-            // Every update lands until the transfer tries to record that copying
-            // finished, which is the moment the copy phase is complete on disk
-            // but nothing above it knows.
+            // Every update lands until the transfer tries to record that
+            // verification started, which is the moment the copy phase is
+            // complete and recorded but no read-back is. The phase's closing
+            // save is what carries the last batch's copies.
             let store = ManifestStore { manifest, _ in
-                manifest.state == .copying ? nil : FileSystemError.disconnected(.write, "manifest")
+                manifest.state == .copying || manifest.state == .copyComplete
+                    ? nil : FileSystemError.disconnected(.write, "manifest")
             }
 
             await #expect(throws: (any Error).self) {
@@ -505,7 +507,7 @@ struct FaultInjectionTests {
             }
 
             let manifest = try await fixture.manifest()
-            #expect(manifest.state == .copying)
+            #expect(manifest.state == .copyComplete)
             #expect(manifest.files.allSatisfy { $0.destinations.values.allSatisfy { $0.copyState == .copied } })
             #expect(fixture.noFileIsVerified(manifest))
             let inodes = try fixture.fileNames.map { try fixture.stagedInode($0) }
@@ -706,8 +708,8 @@ struct FaultInjectionTests {
         }
     }
 
-    @Test("Manifest updates are per file, not per file and destination")
-    func manifestSavesPerFile() async throws {
+    @Test("Manifest updates are per batch of files, not per file and destination")
+    func manifestSavesPerBatch() async throws {
         try await withFaultFixture(destinationCount: 2) { fixture in
             let copying = Tally()
             let verifying = Tally()
@@ -717,21 +719,79 @@ struct FaultInjectionTests {
                 return nil
             }
 
-            let outcome = try await fixture.coordinator(manifestStore: store).execute(plan: fixture.plan)
+            let outcome = try await fixture.coordinator(manifestStore: store, localManifestBatchFiles: 2)
+                .execute(plan: fixture.plan)
 
             #expect(outcome.state == .verified)
-            let files = fixture.fileNames.count
             let locations = fixture.destinationRoots.count
-            // Copying: the phase start, then in progress and done for each file.
-            #expect(await copying.count == (1 + 2 * files) * locations)
-            // Verifying: the phase start, then one record per file.
-            #expect(await verifying.count == (1 + files) * locations)
+            // Three files in batches of two: batches start at the first and third.
+            // Each phase adds its phase-start save.
+            #expect(await copying.count == (1 + 2) * locations)
+            #expect(await verifying.count == (1 + 2) * locations)
+        }
+    }
+
+    @Test("Every local copy is recorded as in progress there before its first byte lands")
+    func localRecordLeadsEveryCopy() async throws {
+        try await withFaultFixture { fixture in
+            let manifestURL = fixture.manifestURL()
+            let id = fixture.plan.destinations[0].id
+            let observed = StateLog()
+            let injector = FaultInjector(rules: fixture.fileNames.map { name in
+                .init(.write, pathContains: name, effect: .interpose {
+                    let record = try? await ManifestStore().load(from: manifestURL)
+                    let file = record?.files.first { $0.relativeSourcePath.hasSuffix(name) }
+                    await observed.record(name, file?.destinations[id]?.copyState)
+                })
+            })
+
+            let outcome = try await fixture.coordinator(injector: injector, localManifestBatchFiles: 2)
+                .execute(plan: fixture.plan)
+
+            #expect(outcome.state == .verified)
+            let states = await observed.states
+            #expect(states.count == fixture.fileNames.count)
+            #expect(fixture.fileNames.allSatisfy { states[$0] == .copying })
+        }
+    }
+
+    @Test("A process that dies mid-batch leaves a local record that claims less than is true")
+    func terminationMidLocalBatch() async throws {
+        try await withFaultFixture { fixture in
+            let before = try await fixture.sourceSnapshot()
+            // Saves: phase start, then the first file before its copy, marking the
+            // batch of two. The third file's batch is never recorded, so the first
+            // two land on disk with a record that still says in progress.
+            let budget = SaveBudget(limit: 2)
+            let store = ManifestStore { _, _ in await budget.consume() }
+
+            await #expect(throws: (any Error).self) {
+                try await fixture.coordinator(manifestStore: store, localManifestBatchFiles: 2)
+                    .execute(plan: fixture.plan)
+            }
+
+            let manifest = try await fixture.manifest()
+            for name in ["first.CR3", "second.CR3"] {
+                #expect(FileManager.default.fileExists(atPath: fixture.stagedURL(name).path))
+                #expect(fixture.result(manifest, name).copyState == .copying)
+            }
+            #expect(fixture.result(manifest, "third.jpg").copyState == .pending)
+            #expect(fixture.noFileIsVerified(manifest))
+
+            let resumed = try await fixture.coordinator(localManifestBatchFiles: 2)
+                .resume(plan: fixture.plan, manifestURL: fixture.manifestURL())
+            #expect(resumed.state == .verified)
+            #expect(resumed.destinations[0].verifiedFiles == fixture.fileNames.count)
+            for name in fixture.fileNames {
+                #expect(try fixture.stagedContents(name) == fixture.contents(name))
+            }
+            try await fixture.expectSourceUnchanged(before)
         }
     }
 
     // MARK: - Network destinations
 
-    @Test("A network destination's record is saved once per batch of files, a local one once per file")
+    @Test("A network destination's record is saved in batches of its own, independent of a local one's")
     func networkManifestSavesPerBatch() async throws {
         try await withFaultFixture(destinationCount: 2, networkDestinations: [1]) { fixture in
             let network = fixture.destinationRoots[1].lastPathComponent
@@ -743,13 +803,14 @@ struct FaultInjectionTests {
                 return nil
             }
 
-            let outcome = try await fixture.coordinator(manifestStore: store, networkManifestBatchFiles: 2)
+            let outcome = try await fixture.coordinator(manifestStore: store, networkManifestBatchFiles: 2,
+                                                        localManifestBatchFiles: 3)
                 .execute(plan: fixture.plan)
 
             #expect(outcome.state == .verified)
-            // Three files in batches of two: batches start at the first and third.
-            // Copying and verifying each add their phase-start save.
-            #expect(await local.count == (1 + 2 * 3) + (1 + 3))
+            // Three files: one local batch, network batches starting at the first
+            // and third. Copying and verifying each add their phase-start save.
+            #expect(await local.count == (1 + 1) + (1 + 1))
             #expect(await remote.count == (1 + 2) + (1 + 2))
         }
     }
@@ -784,10 +845,10 @@ struct FaultInjectionTests {
         try await withFaultFixture(destinationCount: 2, networkDestinations: [1]) { fixture in
             let before = try await fixture.sourceSnapshot()
             // Saves: phase start (local, network), first file before its copy
-            // (local, network for the batch of two), first file after (local),
-            // second file before (local). The second file's copies then land,
-            // and the record of them never does.
-            let budget = SaveBudget(limit: 6)
+            // (local, network for the batch of two), second file before (local,
+            // carrying the first file's results). The second file's copies then
+            // land, and the record of them never does.
+            let budget = SaveBudget(limit: 5)
             let store = ManifestStore { _, _ in await budget.consume() }
 
             await #expect(throws: (any Error).self) {
@@ -826,7 +887,7 @@ struct FaultInjectionTests {
             // Same point as `terminationMidNetworkBatch`, with the network share
             // as Primary: its record marks the first two files in progress, the
             // local Backup's record knows the first one was copied to both.
-            let budget = SaveBudget(limit: 6)
+            let budget = SaveBudget(limit: 5)
             let store = ManifestStore { _, _ in await budget.consume() }
             await #expect(throws: (any Error).self) {
                 try await fixture.coordinator(manifestStore: store, networkManifestBatchFiles: 2)
@@ -957,13 +1018,17 @@ private struct FaultFixture {
     func coordinator(injector: FaultInjector? = nil,
                      manifestStore: ManifestStore = ManifestStore(),
                      networkManifestBatchFiles: Int = 16,
+                     localManifestBatchFiles: Int = 1,
                      now: (@Sendable () -> Date)? = nil) -> TransferCoordinator {
         // A small chunk keeps every fault landing mid-file while the fixture
-        // stays small enough to run in a temporary directory.
+        // stays small enough to run in a temporary directory. A local batch of
+        // one file puts a durable record at every file boundary, so a fault
+        // can be placed between any two of them.
         TransferCoordinator(fileSystem: LocalFileSystem(injector: injector, chunkBytes: 16_384),
                             manifestStore: manifestStore,
                             tuning: TransferTuning(chunkBytes: 16_384,
-                                                   networkManifestBatchFiles: networkManifestBatchFiles),
+                                                   networkManifestBatchFiles: networkManifestBatchFiles,
+                                                   localManifestBatchFiles: localManifestBatchFiles),
                             now: now ?? { Date() })
     }
 

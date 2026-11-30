@@ -348,8 +348,9 @@ public actor RecoveryCoordinator {
 
     /// The manifest URL to resume from: the copy that recorded the most progress,
     /// the first destination's on a tie. Destinations are not equally current —
-    /// a network destination's record is saved once per batch of files — so
-    /// resuming a network Primary from its own record would copy that batch again.
+    /// each record is saved once per batch of files, and a network one in smaller
+    /// batches — so resuming from a record that is a batch behind would copy that
+    /// batch again.
     public func resumeManifestURL(for transfer: RecoverableTransfer) async throws -> URL {
         var best: (url: URL, progress: Int)?
         for url in transfer.destinations.compactMap(\.manifestURL) {
