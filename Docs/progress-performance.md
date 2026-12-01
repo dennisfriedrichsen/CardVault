@@ -50,17 +50,19 @@ Both values are estimates and are labelled as such in the UI ("Estimated ·
 
 | Knob | Value | Why |
 | --- | --- | --- |
-| `progressInterval` | 0.2 s | Hard cap of five UI snapshots per second. Fast enough to read as live motion, slow enough that SwiftUI invalidation is not measurable against I/O. |
+| `progressInterval` | 0.2 s | Hard cap of five UI snapshots per second per phase. Fast enough to read as live motion, slow enough that SwiftUI invalidation is not measurable against I/O. |
 | `rateWindow` | 5 s | Long enough to absorb per-file boundaries and manifest writes; short enough that a card slowing down shows up within a few seconds. |
 | `rateSampleInterval` | 0.1 s | Bounds retained samples to about 50 per phase, and sets the shortest window a rate may be computed from. |
 | `chunkBytes` | 1 MiB | Unchanged from V1. Large enough to keep syscall overhead irrelevant on SD cards, small enough to keep cancellation responsive at chunk granularity. |
 | `destinationConcurrency` | 1 | Sequential by default. See below. |
+| `separateDeviceConcurrency` | 2 | Used instead when every destination is provably on its own hardware. See "Verification alongside the copy". |
+| `overlapVerification` | true | File N is read back while file N+1 copies. See "Verification alongside the copy". |
 | `networkManifestBatchFiles` | 16 | A network destination's record is saved once per this many files. See "Work per file in the copy phase". |
 | `networkManifestBatchBytes` | 512 MiB | Caps a batch of large video files, so a crash mid-batch costs at most this much re-copying. |
 | `localManifestBatchFiles` | 64 | A local destination's record is saved once per this many files. See "Local destinations". |
 | `localManifestBatchBytes` | 512 MiB | The same cap for local destinations: at SSD speeds, a few seconds of re-copying after a crash. |
 
-All nine live in `TransferTuning`, are injected into `TransferCoordinator`, and
+All eleven live in `TransferTuning`, are injected into `TransferCoordinator`, and
 are internal tuning values rather than user-facing settings.
 
 ### Why the byte-count trigger was removed
@@ -226,8 +228,9 @@ UHS-I card in a USB-C reader:
 | Write rate to the external SSD, sources already in memory | 625 vs 450–540 MB/s |
 
 So the separate verify phase was only reaching the disk because there was enough
-other traffic in between to push the copies out of memory. A pipelined verify,
-reading each copy just after it is written, would read memory every time.
+other traffic in between to push the copies out of memory. The overlapped
+read-back below reads each copy just after it is written, so without the hint
+it would read memory every time.
 `copyExclusive` now sets `F_NOCACHE` on each destination that `fstatfs` reports
 as `MNT_LOCAL`. That removes the dependence on timing, and at card-reader
 speeds the hint costs nothing. Its cost only appears once a source can feed a
@@ -235,9 +238,119 @@ destination faster than about 450 MB/s. Network mounts are left alone: reopening
 the file is what reaches the server there, and `F_NOCACHE` is no bypass
 ([network-destinations.md](network-destinations.md)).
 
+## Verification alongside the copy
+
+Verification used to start only after the last file was copied, so with a
+network backup each phase left the other's hardware idle: while copying, the
+share waited on card reads; while verifying, the card sat idle and the read-back
+from the share was the only work in flight.
+
+Now file N is read back from every destination while file N+1 is copied, one
+file deep. Each read-back runs on its own `LocalFileSystem` peer, since sharing
+the copy's actor would serialise the two again. The results are held on the
+coordinator and recorded in the verification phase's first save rather than as
+they finish. A conflict pauses the transfer before verification, and a paused or
+interrupted transfer then claims nothing verified, exactly as before. Nothing is
+lost by holding them: a resume reads every `.copied` file back again anyway. It
+also removes the per-file verification save for every overlapped file, which on a
+network record is a run of round trips.
+
+Copy and verification keep separate aggregators, so the two bars move together
+and each is still capped at five snapshots per second. While the copy runs, the
+header, the destination rows, and the estimate follow the copy; "Verifying" is
+shown only once the last file is written. No verification snapshot reports its
+phase complete before the copy's does (`ProgressTests/overlappedPhasesStayIndependent`).
+
+Read-back of several destinations at once is still held to
+`destinationConcurrency` (1) when the destinations might share hardware. When
+every pair is provably apart — a local disk beside a network share, or two local
+disks Disk Arbitration places on different whole devices — it uses
+`separateDeviceConcurrency` (2) instead. A fallback identity never proves that,
+and neither do two network mounts with different host names
+(`VolumeIdentity.isOnSeparateHardware(from:)`).
+
+`ProgressBenchmark/measureOverlap`, 512 MiB across 16 files, two destinations on
+an M3 Pro's internal SSD, Debug build, nine interleaved runs each, measured with
+`F_NOCACHE` writes (above) so every read-back reaches the disk:
+
+| Run | Elapsed | Median |
+| --- | --- | --- |
+| Verification after copy | 1.34–4.75 s | 1.86 s |
+| Verification alongside copy | 0.88–5.76 s | 2.57 s |
+
+In that benchmark the source sits on the same SSD as both destinations, so the
+copy's reads, its writes and the read-back all compete for one device. Once the
+read-back stopped coming from memory, overlap there became slower at the median
+and far more variable; an earlier measurement, taken before `F_NOCACHE`, showed
+it winning (2.44–3.32 s against 1.77–2.22 s) only because its reads were served
+from cache. No real transfer has that shape: the source is a card, and the card
+is the slowest device in the chain. The real-hardware table below is the one the
+default rests on.
+The network case is the one the change is for; `measureNetworkBackup` now runs
+both shapes back to back:
+
+```bash
+CARDVAULT_BENCH_NETWORK_DESTINATION=/Volumes/share/scratch swift test --disable-sandbox -Xswiftc -DCARDVAULT_BENCHMARK --filter ProgressBenchmark/measureNetworkBackup
+```
+
+Same 64 raw-sized files (384 MiB) to a local primary and a folder on an NFS
+share (`files-fast` on the same ZFS NAS as the table above), two runs each,
+Debug build, the two shapes interleaved within each run, with `F_NOCACHE` on the
+local primary and the local record saved per batch:
+
+| Run | Elapsed | Per file | Payload rate |
+| --- | --- | --- | --- |
+| Verification after copy, one destination at a time | 31.2–38.6 s | 0.49–0.60 s | 10.4–12.9 MB/s |
+| Verification alongside copy, local and share together | 21.0–34.1 s | 0.33–0.53 s | 11.8–19.2 MB/s |
+
+That is 12–33 percent less elapsed time on the case the change is for, and the
+row that justifies `overlapVerification` and `separateDeviceConcurrency` as
+defaults. Before `F_NOCACHE` the same benchmark measured 26.6–27.6 s against
+18.1–21.8 s; the share's own timings vary from run to run more than either
+change accounts for.
+
+### Measured on real hardware
+
+`ProgressBenchmark/measureRealHardware` copies from a real card with the
+coordinator's own I/O path. Each run takes its own unread 0.9 GB slice of the
+card, so no run reads source pages an earlier one left in memory, and the two
+shapes alternate which goes first. M3 Pro, Debug build, a 128 GB card of Canon
+R7 CR3 and JPG pairs in a SanDisk SDDR-C751 USB reader; the internal SSD, a 1 TB
+SanDisk Extreme USB SSD (`photos_staging`), and the `files-fast` NFS share.
+Three rounds per configuration, every run verified:
+
+| Destinations | Verification after copy | Verification alongside copy | Faster |
+| --- | --- | --- | --- |
+| Internal + external SSD | 10.8–11.5 s (mean 11.1) | 8.3–9.3 s (mean 8.7) | 22% |
+| Internal SSD + NFS | 40.9–43.6 s (mean 42.4) | 28.2–30.6 s (mean 29.7) | 30% |
+| External SSD + NFS | 46.4–67.5 s (mean 55.0) | 30.1–40.8 s (mean 34.3) | 38% |
+| External SSD alone | 9.4–10.5 s (mean 10.0) | 7.5–8.9 s (mean 8.1) | 19% |
+| Internal SSD alone | 8.2–8.9 s (mean 8.6) | 7.2–8.2 s (mean 7.6) | 12% |
+| NFS alone | 40.2–51.6 s (mean 45.7) | 32.8–38.7 s (mean 36.1) | 21% |
+
+Overlap was faster in all eighteen paired runs, including a single destination,
+where the copy and the read-back share one device. The card is the bottleneck:
+while it delivers file N+1, reading file N back from an SSD or the share fits in
+time the destination would otherwise spend idle. That is why
+`overlapVerification` is on for every destination rather than only for
+destinations on separate hardware. The pairs above that are provably apart also
+read their destinations back two at a time (`separateDeviceConcurrency`).
+
+```bash
+CARDVAULT_BENCH_SOURCE=/Volumes/CARD CARDVAULT_BENCH_PRIMARY=/path/on/primary CARDVAULT_BENCH_BACKUP=/path/on/backup \
+  CARDVAULT_BENCH_SLICE_BYTES=900000000 CARDVAULT_BENCH_ROUNDS=3 \
+  swift test --disable-sandbox -Xswiftc -DCARDVAULT_BENCHMARK --filter ProgressBenchmark/measureRealHardware
+```
+
+`CARDVAULT_BENCH_SKIP_BYTES` starts each configuration further into the card, so
+successive configurations also read unread photos. A destination folder must not
+be under `/private`: the containment check resolves that prefix differently on its
+two sides and refuses every copy.
+
 ## What did not change
 
-Copy at 100 percent is a phase boundary, never a result. `TransferProgress`
+Copy at 100 percent is a phase boundary, never a result, and so is a
+read-back that has caught up with it. `TransferProgress`
 exposes `isPhaseComplete` for the phase only, the copy card says "Copy complete —
 verification still in progress", and the only success indicator in the UI reads
 from `TransferOutcome`. Checksums, flush and close ordering, the
