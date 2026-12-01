@@ -161,18 +161,22 @@ size is checked, and its SHA-256 is recomputed by reading it back. On a local
 destination `F_NOCACHE` makes that read-back reach the device, so the digest
 describes what the disk holds ([progress-performance.md](progress-performance.md)).
 
-On a share it does not, today. Measured with `NetworkVerificationCacheProbe`
-against an NFSv3 export, the client answers the read-back from its own page cache
-for most files — all or nothing per file, and which files vary by a factor of
-three between runs of the same probe. The bytes are still confirmed to match the
-source; what is not confirmed is that they came back from the server, so a
-corruption that happened in transit and left the client's pages intact would be
-reported as a match. #108 tracks this. Setting `F_NOCACHE` on the write handle
-for a network destination — the hint `copyExclusive` already sets locally — closes
-it, at no cost to the copy and about 9% on the transfer
-([progress-performance.md](progress-performance.md)).
+On a share it did not until #108. Measured with `NetworkVerificationCacheProbe`
+against an NFSv3 export, the client answered the read-back from its own page cache
+for most files — all or nothing per file, and which files varied by a factor of
+three between runs of the same probe. The bytes were still confirmed to match the
+source; what was not confirmed is that they came back from the server, so a
+corruption in transit that left the client's pages intact would have been reported
+as a match.
 
-A second limit does not go away even once the read reaches the server. The server
+`copyExclusive` now sets `F_NOCACHE` on a network destination too, so nothing is
+left resident for the read-back to hit and every byte comes back from the server.
+It costs nothing on the copy and about 9% on the transfer
+([progress-performance.md](progress-performance.md)). Only NFS has been measured;
+the hint is advisory, so a share whose client ignores it is no worse off than
+before.
+
+A limit remains even now that the read reaches the server. The server
 has its own cache, and a ZFS export will answer a read of a file it just wrote
 out of ARC. So a network read-back can confirm what the server *returns* for that
 file, never what its disks hold. The `fsync` at the end of each copy is what makes
@@ -182,7 +186,7 @@ most per file on a slow pool.
 
 What a verified copy on a share therefore means: the bytes left this machine
 matching the card's digest, the server acknowledged a COMMIT of them, and the
-digest read back afterwards matched. That is weaker than the same sentence about a
+digest the server returned for them afterwards matched. That is weaker than the same sentence about a
 local disk, and it is the reason CardVault's promise is still only that a card is
 safe to *eject*.
 

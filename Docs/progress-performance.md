@@ -263,13 +263,15 @@ read-back currently proves an unpredictable fraction of each transfer.
 and `F_FLUSH_DATA` does nothing either. Two things do work. `msync(MS_INVALIDATE)`
 drops the cached pages before the read. Better, `F_NOCACHE` on the *write* handle
 leaves nothing resident to begin with — the same hint `copyExclusive` already
-sets for local destinations and skips here, which the sentence above was wrong to
-rule out: it was never the write side that was measured. The write-side hint
-costs nothing on the copy (35.3 against 34.7 MB/s to the share) and needs no
-mapping of every verified file, so it is the mechanism to prefer if this is
-changed.
+sets for local destinations and skipped here, which the sentence above was wrong
+to rule out: it was never the write side that was measured. The write-side hint
+costs nothing on the copy (35.3 against 34.7 MB/s to the share), needs no mapping
+of every verified file in the read-back path, and is a documented caching hint
+rather than an advisory side effect of `msync` that could stop working silently.
 
-Neither is wired into `copyExclusive` yet. What it costs is not the copy but the
+So `copyExclusive` now sets the hint on every destination, and
+`keepNetworkCopiesOutOfCache` exists only so this benchmark can still price the
+difference. What it costs is not the copy but the
 read-back, which stops being a 620 MB/s read of memory and becomes a 49 MB/s read
 of the share — and most of that hides behind the next file's copy, so the
 transfer pays far less than the read-back does. `measureNetworkCacheHint`
@@ -284,7 +286,12 @@ separate a change this size from the share's own drift:
 **+9.1%**, with 3% and 6% spread inside each setting and no overlap between them:
 every run of one is slower than every run of the other. So honest verification on
 a share costs about a tenth of the transfer, not the third or more that the
-read-back's own slowdown would suggest.
+read-back's own slowdown would suggest. That is the price of the hint being on,
+and it is paid for every network destination now.
+
+Only NFS has been measured. On a share whose client ignores the hint, the result
+is the behaviour that shipped before — `fcntl` is advisory and its result is not
+checked — so a mount where it does nothing is no worse off than it was.
 
 An earlier pair of one-shot runs gave 17.2 s and 32.4 s for the same
 configuration and looked like noise too large to measure against. Nothing in the

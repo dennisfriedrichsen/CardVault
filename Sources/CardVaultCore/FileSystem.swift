@@ -156,13 +156,13 @@ public actor LocalFileSystem {
     private let keepNetworkCopiesOutOfCache: Bool
     private let fileManager = FileManager()
 
-    /// `keepNetworkCopiesOutOfCache` extends the cache hint below to destinations
-    /// that are not local devices. It exists to be measured rather than guessed
-    /// at: off, a network copy's read-back is answered from the client's page
-    /// cache for an unpredictable share of each transfer; on, every byte comes
-    /// back from the server. Default off, which is the shipped behaviour.
+    /// `keepNetworkCopiesOutOfCache` is what makes a network copy's read-back
+    /// reach the server. Turning it off reverts to hinting local destinations
+    /// only, which is what shipped before #108 and is kept so
+    /// `ProgressBenchmark.measureNetworkCacheHint` can still price the
+    /// difference; nothing in the app passes false.
     public init(injector: FaultInjector? = nil, chunkBytes: Int = TransferTuning.default.chunkBytes,
-                keepNetworkCopiesOutOfCache: Bool = false) {
+                keepNetworkCopiesOutOfCache: Bool = true) {
         self.injector = injector
         self.chunkBytes = max(4096, chunkBytes)
         self.keepNetworkCopiesOutOfCache = keepNetworkCopiesOutOfCache
@@ -357,17 +357,27 @@ public actor LocalFileSystem {
         return failures
     }
 
-    /// Verification must read a copy from the device. A page this write leaves
-    /// in the unified buffer cache would answer that read from memory instead,
-    /// which proves the kernel holds the right bytes, not the disk. Measured on
-    /// an 8 GB Mac: every fresh copy was fully resident, and F_NOCACHE writes
-    /// left none resident while costing nothing at card-reader speeds.
-    /// Local mounts only: on NFS and SMB the reopen before verification is what
-    /// reaches the server, and F_NOCACHE is no bypass there
-    /// (`Docs/network-destinations.md`). Best effort, because a refused hint
-    /// leaves a copy as trustworthy as it was before this existed.
+    /// Verification must read a copy back from the thing that stores it. A page
+    /// this write leaves in the unified buffer cache would answer that read from
+    /// memory instead, which proves the kernel holds the right bytes, not the
+    /// disk. Measured on an 8 GB Mac: every fresh copy was fully resident, and
+    /// F_NOCACHE writes left none resident while costing nothing at card-reader
+    /// speeds.
+    ///
+    /// This used to be local mounts only, on the grounds that reopening the file
+    /// is what reaches the server on NFS and SMB. That was never measured and is
+    /// false: the client answered the read-back from its own page cache for an
+    /// unpredictable share of each transfer, so a corruption in transit that left
+    /// those pages intact would have been reported as a match
+    /// (`Docs/network-destinations.md`). The hint is set on every destination
+    /// now. On a share it costs nothing on the copy and about 9% on the transfer,
+    /// because the read-back it slows down overlaps the next file's copy.
+    ///
+    /// Best effort in two senses: a refused hint leaves a copy as trustworthy as
+    /// it was before this existed, and reaching the server is still weaker than
+    /// reaching a local device, since the server may answer out of its own cache.
     private static func keepOutOfCache(_ descriptor: Int32, includingNetwork: Bool) {
-        if includingNetwork {
+        guard !includingNetwork else {
             _ = fcntl(descriptor, F_NOCACHE, 1)
             return
         }
