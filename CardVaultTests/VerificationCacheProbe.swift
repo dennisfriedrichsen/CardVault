@@ -338,6 +338,22 @@ struct NetworkVerificationCacheProbe {
         /// `msync(MS_INVALIDATE)` over a mapping of the copy, which asks for the
         /// cached pages to be dropped rather than merely flushed.
         case msyncInvalidate = "copy+dates, MS_INVALIDATE"
+        /// `F_NOCACHE` on the *write* handle, which is what `copyExclusive`
+        /// already does for local destinations and skips here. The claim that
+        /// `F_NOCACHE` is no bypass was about the read side; a write that leaves
+        /// nothing resident gives the read-back nothing to hit.
+        case noCacheWrite = "F_NOCACHE write"
+        /// The same, with the aligned raw-descriptor write path.
+        case noCacheWriteAligned = "F_NOCACHE write, aligned"
+
+        /// Which modes bypass `copyExclusive` to force the write-side hint on.
+        fileprivate var writeMode: WriteMode? {
+            switch self {
+            case .noCacheWrite: .noCache
+            case .noCacheWriteAligned: .noCacheAligned
+            default: nil
+            }
+        }
 
         var appliesDates: Bool { self != .noDates }
     }
@@ -377,7 +393,7 @@ struct NetworkVerificationCacheProbe {
         let taken = Date(timeIntervalSince1970: 1_500_000_000)
 
         var rows: [(mode: ReadMode, index: Int, resident: Double, reads: Int,
-                    serverFraction: Double, mbps: Double)] = []
+                    serverFraction: Double, mbps: Double, copyMBps: Double)] = []
         for mode in ReadMode.allCases {
             for index in 0..<perMode {
                 let source = sourceRoot.appending(path: "\(mode.rawValue.replacing(" ", with: "-"))-\(index).CR3")
@@ -386,9 +402,15 @@ struct NetworkVerificationCacheProbe {
 
                 // The coordinator's order: hash the source, copy, then dates.
                 let sum = try await fs.checksum(source, expectedSize: fileBytes)
-                let failures = try await fs.copyExclusive(from: source, to: [target],
-                                                          expectedSize: fileBytes, expectedChecksum: sum)
-                try #require(failures == [nil], "copy failed: \(String(describing: failures))")
+                let copyStart = Date()
+                if let writeMode = mode.writeMode {
+                    try probeCopy(from: source, to: target, mode: writeMode)
+                } else {
+                    let failures = try await fs.copyExclusive(from: source, to: [target],
+                                                              expectedSize: fileBytes, expectedChecksum: sum)
+                    try #require(failures == [nil], "copy failed: \(String(describing: failures))")
+                }
+                let copyMBps = Double(fileBytes) / 1e6 / Date().timeIntervalSince(copyStart)
                 if mode.appliesDates {
                     _ = try await fs.applyTimestamps(to: target, creationDate: taken, modificationDate: taken,
                                                      creationDatesSupported: creationSupported,
@@ -414,7 +436,7 @@ struct NetworkVerificationCacheProbe {
                 let reads = after.read - before.read
                 let serverBytes = Double(reads) * Double(facts.readSize ?? 32768)
                 rows.append((mode, index, resident, reads, serverBytes / Double(fileBytes),
-                             Double(fileBytes) / 1e6 / seconds))
+                             Double(fileBytes) / 1e6 / seconds, copyMBps))
                 try? FileManager.default.removeItem(at: source)
             }
         }
@@ -430,16 +452,20 @@ struct NetworkVerificationCacheProbe {
                   + "\(String(format: "%10s", (fmt(row.mbps) as NSString).utf8String!))")
         }
         print("\nprobe: summary")
-        print("probe:   mode                        mincore  from server  files served whole by: server / cache / part")
+        print("probe:   mode                        mincore  from server  copy MB/s  read MB/s  whole by srv/cache")
         for mode in ReadMode.allCases {
             let slice = rows.filter { $0.mode == mode }
             guard !slice.isEmpty else { continue }
             let whole = slice.count { $0.serverFraction >= 0.95 }
             let none = slice.count { $0.serverFraction <= 0.05 }
+            let reads = slice.map(\.mbps).sorted()
+            let copies = slice.map(\.copyMBps).sorted()
             print("probe:   \(String(format: "%-26s", (mode.rawValue as NSString).utf8String!))  "
                   + "\(String(format: "%7s", (pct(mean(slice.map(\.resident))) as NSString).utf8String!))  "
                   + "\(String(format: "%11s", (pct(mean(slice.map(\.serverFraction))) as NSString).utf8String!))  "
-                  + "\(String(format: "%37s", ("\(whole) / \(none) / \(slice.count - whole - none)" as NSString).utf8String!))")
+                  + "\(String(format: "%9s", (fmt(copies[copies.count / 2]) as NSString).utf8String!))  "
+                  + "\(String(format: "%9s", (fmt(reads[reads.count / 2]) as NSString).utf8String!))  "
+                  + "\(String(format: "%6s", ("\(whole)/\(none)" as NSString).utf8String!))")
         }
         print("probe: a mode whose \"from server\" is below 100% verified part of the file from memory.")
     }

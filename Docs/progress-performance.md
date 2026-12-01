@@ -243,13 +243,14 @@ with `nfsstat -c` so the server's own view decides: READ RPCs at the mount's
 `rsize` are the bytes the server actually served. Against an NFSv3 share,
 24 x 6 MiB per mode, four runs:
 
-| Read-back of a freshly copied file | Bytes from the server |
+| Read-back of a freshly copied file | Bytes from the server, range over six runs |
 | --- | --- |
-| CardVault's order: copy, dates, read back | 21%, 21%, 50%, 50% across runs |
-| The same without the date write | 25%, 25%, 33%, 63% |
-| `F_NOCACHE` on the read handle | 4%, 13%, 38%, 50% |
-| `F_FLUSH_DATA` before the read | 17%, 17%, 25%, 38% |
+| CardVault's order: copy, dates, read back | 21-50% |
+| The same without the date write | 21-63% |
+| `F_NOCACHE` on the read handle | 4-50% |
+| `F_FLUSH_DATA` before the read | 13-38% |
 | `msync(MS_INVALIDATE)` before the read | 100%, every file, every run |
+| **`F_NOCACHE` on the *write* handle** | **100%, every file, every run** |
 
 The outcome is all or nothing per file: a file is either read entirely from the
 server at share speed (40-65 MB/s here) or entirely from memory at 400-1400 MB/s,
@@ -258,13 +259,24 @@ NFS file after all. Which files land which way is eviction luck, and it moves by
 a factor of three between runs of the same probe. So on a network destination the
 read-back currently proves an unpredictable fraction of each transfer.
 
-`F_NOCACHE` on the read side is no bypass, exactly as on a local resident file.
-`msync(MS_INVALIDATE)` is: it drops the cached pages, and every byte of every
-file then comes from the server. It is not wired into `copyExclusive` — at these
-rates it turns a 10 ms cached read-back into a 100-130 ms real one, which is a
-trade worth making deliberately rather than silently. See
-[network-destinations.md](network-destinations.md) for what a verified copy on a
-share can and cannot prove, and #108.
+`F_NOCACHE` on the read side is no bypass, exactly as on a local resident file,
+and `F_FLUSH_DATA` does nothing either. Two things do work. `msync(MS_INVALIDATE)`
+drops the cached pages before the read. Better, `F_NOCACHE` on the *write* handle
+leaves nothing resident to begin with — the same hint `copyExclusive` already
+sets for local destinations and skips here, which the sentence above was wrong to
+rule out: it was never the write side that was measured. The write-side hint
+costs nothing on the copy (35.3 against 34.7 MB/s to the share) and needs no
+mapping of every verified file, so it is the mechanism to prefer if this is
+changed.
+
+Neither is wired into `copyExclusive` yet. What they cost is not the copy but the
+read-back, which stops being a 620 MB/s read of memory and becomes a 49 MB/s read
+of the share. How much of that reaches the wall clock is unsettled: read-back
+overlaps the next copy, and this share's run-to-run variance is larger than the
+effect — the same configuration measured 17.2 s and 32.4 s for the same 384 MB.
+Deciding it needs alternating rounds, the way `measureOverlap` separates shapes
+locally. See [network-destinations.md](network-destinations.md) for what a
+verified copy on a share can and cannot prove, and #108.
 
 ## Verification alongside the copy
 
