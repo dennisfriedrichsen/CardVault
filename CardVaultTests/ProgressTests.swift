@@ -244,6 +244,33 @@ struct ProgressTests {
         }
     }
 
+    @Test("Timings say whether files were verified while later ones copied")
+    func timingsRecordOverlap() async throws {
+        try await withProgressFixture(destinationCount: 2) { plan, _ in
+            let overlapped = try await TransferCoordinator().execute(plan: plan)
+            #expect(overlapped.state == .verified)
+            #expect(try #require(overlapped.timings).verifiedDuringCopy)
+        }
+        try await withProgressFixture(destinationCount: 2) { plan, _ in
+            let sequential = try await TransferCoordinator(tuning: TransferTuning(overlapVerification: false))
+                .execute(plan: plan)
+            #expect(sequential.state == .verified)
+            #expect(try #require(sequential.timings).verifiedDuringCopy == false)
+        }
+    }
+
+    @Test("A one-file transfer is not said to have verified while a later file copied")
+    func singleFileTimingsClaimNoOverlap() async throws {
+        try await withProgressFixture(destinationCount: 2) { plan, _ in
+            // Its only read-back runs after its only copy, with nothing beside it.
+            var single = plan
+            single.files = [try #require(plan.files.first)]
+            let outcome = try await TransferCoordinator().execute(plan: single)
+            #expect(outcome.state == .verified)
+            #expect(try #require(outcome.timings).verifiedDuringCopy == false)
+        }
+    }
+
     @Test("A transfer paused on a conflict reports no timings")
     func conflictPauseHasNoTimings() async throws {
         try await withProgressFixture(destinationCount: 1) { plan, roots in

@@ -281,7 +281,7 @@ private struct StepStrip: View {
         if progress.isPhaseComplete { return .done("Done") }
         if isStopped { return .stopped }
         if model.outcome != nil || model.status == .interrupted { return .attention("Incomplete") }
-        return .active("\(progress.completedFiles) of \(progress.totalFiles)")
+        return .active("\(progress.completedFiles.formatted(.number)) of \(progress.totalFiles.formatted(.number))")
     }
 
     private var verify: StepState {
@@ -291,7 +291,7 @@ private struct StepStrip: View {
         }
         if isStopped { return .stopped }
         if progress.isPhaseComplete { return .done("Done") }
-        return .active("\(progress.completedFiles) of \(progress.totalFiles)")
+        return .active("\(progress.completedFiles.formatted(.number)) of \(progress.totalFiles.formatted(.number))")
     }
 
     private var finalize: StepState {
@@ -532,9 +532,10 @@ private struct DestinationsPanel: View {
         if let destination = outcome(for: role) {
             let verified = destination.verifiedFiles
             if destination.isVerified {
-                return ("Verified — \(verified) file\(verified == 1 ? "" : "s")", "checkmark.seal.fill", StatusTone.success.color)
+                return ("Verified — \(verified.formatted(.number)) file\(verified == 1 ? "" : "s")", "checkmark.seal.fill",
+                        StatusTone.success.color)
             }
-            return ("Incomplete — \(verified) verified, \(destination.failedFiles) not",
+            return ("Incomplete — \(verified.formatted(.number)) verified, \(destination.failedFiles.formatted(.number)) not",
                     "exclamationmark.triangle.fill", StatusTone.attention.color)
         }
         guard url != nil else {
@@ -653,6 +654,12 @@ private struct ProgressPanel: View {
         guard !isStopped, let timings = model.outcome?.timings else { return nil }
         func shown(_ duration: Duration) -> String { Self.durationText(duration, spoken: false) }
         func spoken(_ duration: Duration) -> String { Self.durationText(duration, spoken: true) }
+        // When read-back ran alongside the copy, the copy's time already holds
+        // nearly all of it, and "Verify <1s" would read as a skipped step.
+        if timings.verifiedDuringCopy {
+            return ("Took \(shown(timings.total)) · Copied and verified together",
+                    "Transfer took \(spoken(timings.total)). Each file was verified while the next one copied.")
+        }
         return ("Took \(shown(timings.total)) · Copy \(shown(timings.copy)) · Verify \(shown(timings.verify))",
                 "Transfer took \(spoken(timings.total)). Copying took \(spoken(timings.copy)), "
                     + "verifying took \(spoken(timings.verify)).")
