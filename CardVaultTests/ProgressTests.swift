@@ -129,7 +129,10 @@ struct ProgressTests {
     func overlappedPhasesStayIndependent() async throws {
         try await withProgressFixture(destinationCount: 2) { plan, _ in
             let recorder = SnapshotRecorder()
-            let outcome = try await TransferCoordinator(fileSystem: LocalFileSystem(chunkBytes: 4_096))
+            // Unthrottled, so every snapshot the ordering could get wrong is
+            // published rather than only the ones a timer happens to let through.
+            let outcome = try await TransferCoordinator(fileSystem: LocalFileSystem(chunkBytes: 4_096),
+                                                        tuning: TransferTuning(progressInterval: 0))
                 .execute(plan: plan) { await recorder.append($0) }
 
             let snapshots = await recorder.snapshots

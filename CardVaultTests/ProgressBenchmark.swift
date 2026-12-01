@@ -122,9 +122,14 @@ struct ProgressBenchmark {
         // configurations each start on photos no earlier run has read.
         var skipped: Int64 = 0
         while skipped < skipBytes, let first = all.first { skipped += first.byteCount; all.removeFirst() }
-        let shapes: [(String, TransferTuning)] = [
-            ("after-copy", TransferTuning(overlapVerification: false)),
-            ("overlapped", TransferTuning(overlapVerification: true)),
+        // `CARDVAULT_BENCH_COMPARE=prefetch` compares hashing the next file while
+        // this one is written against hashing it only once this one is done.
+        let shapes: [(String, TransferTuning)] = env["CARDVAULT_BENCH_COMPARE"] == "prefetch" ? [
+            ("no-prefetch", TransferTuning(prefetchSourceHash: false)),
+            ("prefetch", TransferTuning(prefetchSourceHash: true)),
+        ] : [
+            ("after-copy", TransferTuning(overlapVerification: false, prefetchSourceHash: false)),
+            ("overlapped", TransferTuning(overlapVerification: true, prefetchSourceHash: false)),
         ]
         var cursor = all.startIndex
         for round in 0..<rounds {

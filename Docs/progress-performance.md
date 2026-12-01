@@ -57,12 +57,13 @@ Both values are estimates and are labelled as such in the UI ("Estimated ·
 | `destinationConcurrency` | 1 | Sequential by default. See below. |
 | `separateDeviceConcurrency` | 2 | Used instead when every destination is provably on its own hardware. See "Verification alongside the copy". |
 | `overlapVerification` | true | File N is read back while file N+1 copies. See "Verification alongside the copy". |
+| `prefetchSourceHash` | true | File N+1 is hashed on the card while file N is written. See "Hashing the next file during the write". |
 | `networkManifestBatchFiles` | 16 | A network destination's record is saved once per this many files. See "Work per file in the copy phase". |
 | `networkManifestBatchBytes` | 512 MiB | Caps a batch of large video files, so a crash mid-batch costs at most this much re-copying. |
 | `localManifestBatchFiles` | 64 | A local destination's record is saved once per this many files. See "Local destinations". |
 | `localManifestBatchBytes` | 512 MiB | The same cap for local destinations: at SSD speeds, a few seconds of re-copying after a crash. |
 
-All eleven live in `TransferTuning`, are injected into `TransferCoordinator`, and
+All twelve live in `TransferTuning`, are injected into `TransferCoordinator`, and
 are internal tuning values rather than user-facing settings.
 
 ### Why the byte-count trigger was removed
@@ -346,6 +347,60 @@ CARDVAULT_BENCH_SOURCE=/Volumes/CARD CARDVAULT_BENCH_PRIMARY=/path/on/primary CA
 successive configurations also read unread photos. A destination folder must not
 be under `/private`: the containment check resolves that prefix differently on its
 two sides and refuses every copy.
+
+## Hashing the next file during the write
+
+Per file, the copy used to run strictly in turn: hash the file from the card,
+then write it to every destination and flush, then set its dates, and only then
+start hashing the next file. The card is the slowest device in the chain, and it
+sat idle for every write, flush and date update. The rows above show it: copying
+to the external SSD alone reached roughly half of what the reader delivers raw.
+
+Now the hash of file N+1 starts, on its own `LocalFileSystem` peer, as soon as
+file N's hash is in hand, and runs while file N is checked for conflicts,
+written, flushed and dated. It is the same read as before — the independent
+pass that produces the source digest — only earlier. File N's copy reads its
+source from the pages its own hash just brought into memory, so the card serves
+one read at a time either way, and at most one extra photo is held in memory.
+
+A failure of that hash is held until file N+1's turn, so the transfer stops
+where it always did: after file N has finished. A transfer that stops for any
+other reason waits for the prefetched hash to end before it returns, so no read
+of the card is still running once the transfer says it has stopped
+(`FaultInjectionTests/nextHashOverlapsCopy`, `cancellationWaitsForPrefetch`).
+
+Because the next file's hash and this file's copy now read the card at the same
+time, the order of two reads is no longer fixed. Fault tests that place a card
+disconnection therefore name the files that fail (`FaultFixture.cardGone(after:)`)
+rather than counting reads.
+
+`ProgressBenchmark/measureRealHardware` with `CARDVAULT_BENCH_COMPARE=prefetch`,
+same M3 Pro, Debug build, card and reader as above, overlapped verification in
+both shapes, 0.9 GB unread slices, three rounds per configuration, every run
+verified:
+
+| Destinations | Without prefetch | With prefetch | Faster |
+| --- | --- | --- | --- |
+| External SSD alone | 5.4–5.6 s (163–167 MB/s) | 3.8–4.1 s (222–236 MB/s) | 27% |
+| Internal + external SSD | 5.7–5.8 s (160 MB/s) | 4.1–4.4 s (209–226 MB/s) | 25% |
+| Internal SSD alone | 4.5–4.6 s (198–206 MB/s) | 3.8–4.0 s (230–235 MB/s) | 14% |
+
+With the prefetch every configuration copies at about the reader's raw rate, so
+the card, not the coordinator, is the limit again. Not yet measured: a network
+destination, where the write side is slower and the card's idle share larger.
+
+```bash
+CARDVAULT_BENCH_COMPARE=prefetch CARDVAULT_BENCH_SOURCE=/Volumes/CARD CARDVAULT_BENCH_PRIMARY=/path/on/primary \
+  CARDVAULT_BENCH_SLICE_BYTES=900000000 CARDVAULT_BENCH_ROUNDS=3 \
+  swift test --disable-sandbox -Xswiftc -DCARDVAULT_BENCHMARK --filter ProgressBenchmark/measureRealHardware
+```
+
+The copy phase's closing snapshot is now published right after the last file's
+copy, before that file's read-back starts. It used to be published after the
+last read-back had been waited for, so with the right timing a verification
+snapshot reported its phase complete before the copy's did — reproducible on
+the earlier code by turning throttling off, which
+`ProgressTests/overlappedPhasesStayIndependent` now does.
 
 ## What did not change
 

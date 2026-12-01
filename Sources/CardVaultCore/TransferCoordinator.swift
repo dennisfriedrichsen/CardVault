@@ -393,16 +393,37 @@ public actor TransferCoordinator {
         }
         var conflicts: [DestinationConflict] = []
         var inFlight: InFlightVerification?
+        var prefetch: SourceHashPrefetch?
+        var copyPublished = false
+        // Its own actor, so the next file's hash is not queued behind this
+        // file's copy on the shared one.
+        let hasher = tuning.prefetchSourceHash ? await fileSystem.makePeer() : fileSystem
         do {
             for index in manifest.files.indices {
                 try Task.checkCancellation()
                 let file = manifest.files[index]
                 await beginFile(file.relativeSourcePath, .copying)
-                let source = URL(filePath: plan.sourceRootPath).appending(path: file.relativeSourcePath)
-                let sourceSize = try await fileSystem.fileSize(source)
-                guard sourceSize == file.byteCount else { throw FileSystemError.sourceChanged(file.relativeSourcePath) }
-                manifest.files[index].sourceChecksum = try await fileSystem.checksum(source, expectedSize: file.byteCount,
-                                                                                    onBytes: onBytes)
+                let source = Self.sourceURL(file, plan: plan)
+                if let current = prefetch, current.fileIndex == index {
+                    prefetch = nil
+                    manifest.files[index].sourceChecksum = try await withTaskCancellationHandler {
+                        try await current.task.value
+                    } onCancel: {
+                        current.task.cancel()
+                    }
+                } else {
+                    manifest.files[index].sourceChecksum = try await Self.hashSource(
+                        file, at: source, reader: hasher, onBytes: onBytes)
+                }
+                // A failure here is held until the next file's turn, so it
+                // stops the transfer where it always did: after this file.
+                if tuning.prefetchSourceHash, index + 1 < manifest.files.endIndex {
+                    let next = manifest.files[index + 1]
+                    let nextSource = Self.sourceURL(next, plan: plan)
+                    prefetch = SourceHashPrefetch(fileIndex: index + 1, task: Task {
+                        try await Self.hashSource(next, at: nextSource, reader: hasher, onBytes: onBytes)
+                    })
+                }
                 var pending: [(location: Location, url: URL)] = []
                 for location in locations {
                     let result = manifest.files[index].destinations[location.destination.id]
@@ -500,6 +521,14 @@ public actor TransferCoordinator {
                     try await checkpoint(manifest, fileIndex: index, locations: locations, .afterCopy)
                 }
                 await completeFile(.copying)
+                // Published before the last read-back starts: that read-back
+                // completes the verification phase, and a verification bar must
+                // never reach the end before the copy's has. A complete copy
+                // phase is still not a successful transfer.
+                if index == manifest.files.indices.last {
+                    await flushPhase(.copying, currentRelativePath: .some(nil))
+                    copyPublished = true
+                }
                 // The read-back of this file runs while the next one copies, so the
                 // card and each destination are not left idle in turn. A conflict
                 // pauses the transfer before verification, so once there is one no
@@ -511,6 +540,7 @@ public actor TransferCoordinator {
                     }
                 }
             }
+            if !copyPublished { await flushPhase(.copying, currentRelativePath: .some(nil)) }
             try await settle(&inFlight)
         } catch {
             // A read-back still in flight is stopped and dropped: nothing read
@@ -519,11 +549,33 @@ public actor TransferCoordinator {
                 inFlight.task.cancel()
                 _ = await inFlight.task.value
             }
+            // Waited for, not just cancelled: no read of the card may still be
+            // running once the transfer has said it stopped.
+            if let prefetch {
+                prefetch.task.cancel()
+                _ = try? await prefetch.task.value
+            }
             throw error
         }
-        // A complete copy phase is not a successful transfer; verification follows.
-        await flushPhase(.copying, currentRelativePath: .some(nil))
         return conflicts
+    }
+
+    private struct SourceHashPrefetch {
+        let fileIndex: Int
+        let task: Task<String, Error>
+    }
+
+    private static func sourceURL(_ file: ManifestFile, plan: TransferPlan) -> URL {
+        URL(filePath: plan.sourceRootPath).appending(path: file.relativeSourcePath)
+    }
+
+    /// The independent read that produces the source digest every copy is
+    /// verified against.
+    private static func hashSource(_ file: ManifestFile, at source: URL, reader: LocalFileSystem,
+                                   onBytes: @escaping LocalFileSystem.ByteHandler) async throws -> String {
+        let size = try await reader.fileSize(source)
+        guard size == file.byteCount else { throw FileSystemError.sourceChanged(file.relativeSourcePath) }
+        return try await reader.checksum(source, expectedSize: file.byteCount, onBytes: onBytes)
     }
 
     // MARK: - Timestamps

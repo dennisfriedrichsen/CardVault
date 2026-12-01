@@ -29,6 +29,11 @@ public struct TransferTuning: Sendable, Equatable {
     /// than reading every copy back after the last one is written. Each copy is
     /// still verified by its own read; only when that read happens changes.
     public var overlapVerification: Bool
+    /// Hashes file N+1 on the card while file N is written to its
+    /// destinations. The card is the slowest device in the chain, and without
+    /// this it sits idle for every write, flush and date update. The hash is
+    /// the same read it always was; only when it happens changes.
+    public var prefetchSourceHash: Bool
     /// Most files a network destination's manifest may fall behind by. Every
     /// manifest save on a network mount is a run of synchronous round trips to
     /// the server, so a network record is written once per batch of files
@@ -54,6 +59,7 @@ public struct TransferTuning: Sendable, Equatable {
                 destinationConcurrency: Int = 1,
                 separateDeviceConcurrency: Int = 2,
                 overlapVerification: Bool = true,
+                prefetchSourceHash: Bool = true,
                 networkManifestBatchFiles: Int = 16,
                 networkManifestBatchBytes: Int64 = 512 * 1_048_576,
                 localManifestBatchFiles: Int = 64,
@@ -65,6 +71,7 @@ public struct TransferTuning: Sendable, Equatable {
         self.destinationConcurrency = max(1, destinationConcurrency)
         self.separateDeviceConcurrency = max(1, separateDeviceConcurrency)
         self.overlapVerification = overlapVerification
+        self.prefetchSourceHash = prefetchSourceHash
         self.networkManifestBatchFiles = max(1, networkManifestBatchFiles)
         self.networkManifestBatchBytes = max(1, networkManifestBatchBytes)
         self.localManifestBatchFiles = max(1, localManifestBatchFiles)
