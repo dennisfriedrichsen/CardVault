@@ -108,8 +108,6 @@ These require the physical devices and are not yet recorded:
   and after this change.
 - Sequential versus `destinationConcurrency: 2` on a representative SD card
   reader plus two *separate* external drives.
-- Copy throughput from a real card reader, rather than a local source folder, to
-  a local primary plus an NFS or SMB backup.
 - Rate and estimate stability on a UHS-I card, where per-file overhead is a much
   larger share of elapsed time than on the SSD above.
 
@@ -531,14 +529,51 @@ verified:
 | Internal SSD alone | 4.5–4.6 s (198–206 MB/s) | 3.8–4.0 s (230–235 MB/s) | 14% |
 
 With the prefetch every configuration copies at about the reader's raw rate, so
-the card, not the coordinator, is the limit again. Not yet measured: a network
-destination, where the write side is slower and the card's idle share larger.
+the card, not the coordinator, is the limit again.
 
 ```bash
 CARDVAULT_BENCH_COMPARE=prefetch CARDVAULT_BENCH_SOURCE=/Volumes/CARD CARDVAULT_BENCH_PRIMARY=/path/on/primary \
   CARDVAULT_BENCH_SLICE_BYTES=900000000 CARDVAULT_BENCH_ROUNDS=3 \
   swift test --disable-sandbox -Xswiftc -DCARDVAULT_BENCHMARK --filter ProgressBenchmark/measureRealHardware
 ```
+
+### With a network destination
+
+The same benchmark against the NAS's `files-fast` NFSv3 export
+(`rsize`/`wsize` 32 KiB) and its `photos-fast` SMB 3.1.1 share (signed, not
+encrypted), over the same Wi-Fi 6E link at a 4 ms round trip, with `F_NOCACHE`
+on network copies and both dates in one request. Same M3 Pro, Debug build, card and reader;
+0.9 GB unread slices, three rounds per configuration (five for External SSD +
+SMB, after one outlier), alternating which setting goes first, every run
+verified.
+
+What the devices allow on their own, measured with `F_NOCACHE` on 1 GiB: the card
+reads 227 MB/s; the NFS export writes 80 MB/s and reads 59 MB/s; the SMB share
+writes 49 MB/s and reads 66 MB/s. Every copy on a share is written and then read
+back over the same link, so the share's ceiling for a verified copy is about
+34 MB/s on NFS and 28 MB/s on SMB — well under the card.
+
+| Destinations | Without prefetch, median (range) | With prefetch, median (range) | Prefetch faster |
+| --- | --- | --- | --- |
+| NFS alone | 27.4 MB/s (24.5–31.3) | 28.9 MB/s (27.4–32.7) | 3 of 3 rounds |
+| SMB alone | 24.9 MB/s (24.6–25.9) | 26.1 MB/s (25.5–26.6) | 3 of 3 |
+| Internal SSD + NFS | 31.0 MB/s (28.6–31.7) | 33.0 MB/s (31.5–33.6) | 3 of 3 |
+| Internal SSD + SMB | 24.4 MB/s (23.9–25.4) | 25.5 MB/s (25.3–26.9) | 3 of 3 |
+| External SSD + NFS | 26.7 MB/s (23.1–28.2) | 28.9 MB/s (26.5–30.4) | 3 of 3 |
+| External SSD + SMB | 24.2 MB/s (22.5–26.6) | 24.0 MB/s (15.2–27.6) | 3 of 5 |
+
+The prefetch still helps, by 4–8 percent in five of the six configurations, and
+in the sixth the difference is inside the share's own run-to-run noise. The 15.2 MB/s run was the share, not the coordinator: two more
+rounds on unread photos measured 23.9–25.5 MB/s. The gain is small because with a
+share in the transfer the card is no longer the slowest device; every
+configuration runs at 85–97 percent of the share's verified-copy ceiling, and a
+local destination beside the share costs nothing measurable. What remains on a
+network path is the mount and the link (`network-destinations.md`, "Speed"), not
+the coordinator.
+
+In the same session the local configurations repeated the table above: with the
+prefetch 224–234 MB/s on every local destination and pair, against the card's
+227 MB/s raw.
 
 The copy phase's closing snapshot is now published right after the last file's
 copy, before that file's read-back starts. It used to be published after the
