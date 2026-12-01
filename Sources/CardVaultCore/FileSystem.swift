@@ -153,18 +153,27 @@ public actor LocalFileSystem {
 
     private let injector: FaultInjector?
     private let chunkBytes: Int
+    private let keepNetworkCopiesOutOfCache: Bool
     private let fileManager = FileManager()
 
-    public init(injector: FaultInjector? = nil, chunkBytes: Int = TransferTuning.default.chunkBytes) {
+    /// `keepNetworkCopiesOutOfCache` extends the cache hint below to destinations
+    /// that are not local devices. It exists to be measured rather than guessed
+    /// at: off, a network copy's read-back is answered from the client's page
+    /// cache for an unpredictable share of each transfer; on, every byte comes
+    /// back from the server. Default off, which is the shipped behaviour.
+    public init(injector: FaultInjector? = nil, chunkBytes: Int = TransferTuning.default.chunkBytes,
+                keepNetworkCopiesOutOfCache: Bool = false) {
         self.injector = injector
         self.chunkBytes = max(4096, chunkBytes)
+        self.keepNetworkCopiesOutOfCache = keepNetworkCopiesOutOfCache
     }
 
     /// Creates an independent file system actor that shares this one's fault
     /// injector and chunk size. Bounded-concurrency work needs separate actors
     /// because a single `LocalFileSystem` serialises every operation.
     public func makePeer() -> LocalFileSystem {
-        LocalFileSystem(injector: injector, chunkBytes: chunkBytes)
+        LocalFileSystem(injector: injector, chunkBytes: chunkBytes,
+                        keepNetworkCopiesOutOfCache: keepNetworkCopiesOutOfCache)
     }
 
     public func exists(_ url: URL) -> Bool { fileManager.fileExists(atPath: url.path) }
@@ -267,7 +276,7 @@ public actor LocalFileSystem {
                 }
                 created = true
                 let handle = try FileHandle(forWritingTo: destination)
-                Self.keepOutOfCache(handle.fileDescriptor)
+                Self.keepOutOfCache(handle.fileDescriptor, includingNetwork: keepNetworkCopiesOutOfCache)
                 outputs.append(OpenCopy(slot: slot, url: destination, handle: handle, fault: fault))
             } catch {
                 // Content this copy did not create is never removed.
@@ -357,7 +366,11 @@ public actor LocalFileSystem {
     /// reaches the server, and F_NOCACHE is no bypass there
     /// (`Docs/network-destinations.md`). Best effort, because a refused hint
     /// leaves a copy as trustworthy as it was before this existed.
-    private static func keepOutOfCache(_ descriptor: Int32) {
+    private static func keepOutOfCache(_ descriptor: Int32, includingNetwork: Bool) {
+        if includingNetwork {
+            _ = fcntl(descriptor, F_NOCACHE, 1)
+            return
+        }
         var mount = statfs()
         guard fstatfs(descriptor, &mount) == 0, mount.f_flags & UInt32(MNT_LOCAL) != 0 else { return }
         _ = fcntl(descriptor, F_NOCACHE, 1)

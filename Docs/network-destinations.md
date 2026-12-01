@@ -167,9 +167,10 @@ for most files — all or nothing per file, and which files vary by a factor of
 three between runs of the same probe. The bytes are still confirmed to match the
 source; what is not confirmed is that they came back from the server, so a
 corruption that happened in transit and left the client's pages intact would be
-reported as a match. #108 tracks this, and setting `F_NOCACHE` on the write handle
-for a network destination — the hint `copyExclusive` already sets locally — is
-measured to close it at no cost to the copy.
+reported as a match. #108 tracks this. Setting `F_NOCACHE` on the write handle
+for a network destination — the hint `copyExclusive` already sets locally — closes
+it, at no cost to the copy and about 9% on the transfer
+([progress-performance.md](progress-performance.md)).
 
 A second limit does not go away even once the read reaches the server. The server
 has its own cache, and a ZFS export will answer a read of a file it just wrote

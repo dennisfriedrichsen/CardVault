@@ -269,14 +269,30 @@ costs nothing on the copy (35.3 against 34.7 MB/s to the share) and needs no
 mapping of every verified file, so it is the mechanism to prefer if this is
 changed.
 
-Neither is wired into `copyExclusive` yet. What they cost is not the copy but the
+Neither is wired into `copyExclusive` yet. What it costs is not the copy but the
 read-back, which stops being a 620 MB/s read of memory and becomes a 49 MB/s read
-of the share. How much of that reaches the wall clock is unsettled: read-back
-overlaps the next copy, and this share's run-to-run variance is larger than the
-effect — the same configuration measured 17.2 s and 32.4 s for the same 384 MB.
-Deciding it needs alternating rounds, the way `measureOverlap` separates shapes
-locally. See [network-destinations.md](network-destinations.md) for what a
-verified copy on a share can and cannot prove, and #108.
+of the share — and most of that hides behind the next file's copy, so the
+transfer pays far less than the read-back does. `measureNetworkCacheHint`
+alternates the two settings and reports medians, because one pair of runs cannot
+separate a change this size from the share's own drift:
+
+| Network destination, 64 x 6 MiB, four rounds | Runs | Median | Per file |
+| --- | --- | --- | --- |
+| Cache hint on local destinations only (shipped) | 18.4, 18.7, 18.9, 18.5 s | 18.7 s | 0.29 s |
+| Cache hint on the network destination too | 20.4, 20.2, 20.3, 21.4 s | 20.4 s | 0.32 s |
+
+**+9.1%**, with 3% and 6% spread inside each setting and no overlap between them:
+every run of one is slower than every run of the other. So honest verification on
+a share costs about a tenth of the transfer, not the third or more that the
+read-back's own slowdown would suggest.
+
+An earlier pair of one-shot runs gave 17.2 s and 32.4 s for the same
+configuration and looked like noise too large to measure against. Nothing in the
+eight alternating runs above reproduced it; it was load from elsewhere on the
+share. One-shot comparisons on a network destination are not worth making.
+
+See [network-destinations.md](network-destinations.md) for what a verified copy on
+a share can and cannot prove, and #108.
 
 ## Verification alongside the copy
 
