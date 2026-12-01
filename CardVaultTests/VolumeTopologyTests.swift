@@ -22,9 +22,13 @@ private func node(partition: String, wholeDevice: String, uuid: UUID? = nil,
 
 private func resolver(_ nodes: [String: VolumeTopologyNode],
                       facts: URLResourceVolumeFacts = URLResourceVolumeFacts(),
-                      mounts: [String: MountFacts] = [:]) -> VolumeIdentityResolver {
+                      mounts: [String: MountFacts] = [:],
+                      mountPoints: [String: String] = [:]) -> VolumeIdentityResolver {
     VolumeIdentityResolver(provider: MockTopologyProvider(nodes: nodes), factsProvider: { _ in facts },
-                           mountProvider: { mounts[$0.standardizedFileURL.path] })
+                           mountProvider: { mounts[$0.standardizedFileURL.path] },
+                           mountPointProvider: { url in
+                               mountPoints[url.standardizedFileURL.path].map { URL(filePath: $0) }
+                           })
 }
 
 /// A share as the resolver builds one: no volume UUID and no BSD device, because
@@ -49,6 +53,44 @@ struct VolumeTopologyTests {
         #expect(identity.physicalStoreIdentifier == "disk4")
         #expect(identity.volumeUUID == uuid)
         #expect(identity.isRemovable)
+    }
+
+    /// The mock answers only for mount points, exactly as `DADiskCreateFromVolumePath` does, so
+    /// a resolver that passed the picked folder straight through would land on the fallback.
+    @Test("A folder below a mount point resolves to its volume's Disk Arbitration identity")
+    func subfolderResolvesThroughMountPoint() {
+        let uuid = UUID()
+        let store = resolver(["/Volumes/CARD": node(partition: "disk4s1", wholeDevice: "disk4",
+                                                    uuid: uuid, name: "CARD")],
+                             mountPoints: ["/Volumes/CARD": "/Volumes/CARD",
+                                           "/Volumes/CARD/DCIM/100CANON": "/Volumes/CARD"])
+        let root = store.identity(for: URL(filePath: "/Volumes/CARD"), defaultName: "CARD")
+        let folder = store.identity(for: URL(filePath: "/Volumes/CARD/DCIM/100CANON"), defaultName: "100CANON")
+        #expect(folder.identitySource == .diskArbitration)
+        #expect(folder == root)
+    }
+
+    @Test("A volume UUID the URL keys report is kept over Disk Arbitration's")
+    func urlVolumeUUIDSurvivesSnapshotReplacement() {
+        let stable = UUID()
+        let identity = resolver(["/": node(partition: "disk3s1s1", wholeDevice: "disk3", uuid: UUID())],
+                                facts: URLResourceVolumeFacts(volumeUUID: stable),
+                                mountPoints: ["/Users/someone/Pictures": "/"])
+            .identity(for: URL(filePath: "/Users/someone/Pictures"), defaultName: "Pictures")
+        #expect(identity.identitySource == .diskArbitration)
+        #expect(identity.volumeUUID == stable)
+        #expect(identity.physicalStoreIdentifier == "disk3")
+    }
+
+    @Test("Folders on two partitions of one disk are reported as the same device")
+    func subfoldersOnOneDevice() {
+        let store = resolver([
+            "/Volumes/One": node(partition: "disk4s1", wholeDevice: "disk4", uuid: UUID(), name: "One"),
+            "/Volumes/Two": node(partition: "disk4s2", wholeDevice: "disk4", uuid: UUID(), name: "Two")
+        ], mountPoints: ["/Volumes/One/Primary": "/Volumes/One", "/Volumes/Two/Backup": "/Volumes/Two"])
+        let primary = store.identity(for: URL(filePath: "/Volumes/One/Primary"), defaultName: "Primary")
+        let backup = store.identity(for: URL(filePath: "/Volumes/Two/Backup"), defaultName: "Backup")
+        #expect(primary.relation(to: backup) == .sameDevice)
     }
 
     @Test("Public URL volume metadata remains the documented fallback")
@@ -437,6 +479,17 @@ struct DiskArbitrationWholeDiskTests {
         }
         // Freed bytes differ run to run; a device identifier does not.
         #expect(Set(identifiers).count == 1)
+    }
+
+    /// The real counterpart to the mock: Disk Arbitration itself refuses a path below a mount
+    /// point, so this only passes when the resolver hands it the mount point.
+    @Test("A folder below the boot volume's root resolves through Disk Arbitration")
+    func realSubfolderResolvesThroughMountPoint() {
+        let resolver = VolumeIdentityResolver(provider: DiskArbitrationTopologyProvider())
+        let root = resolver.identity(for: bootVolume, defaultName: "root")
+        let folder = resolver.identity(for: URL(filePath: "/usr/bin"), defaultName: "bin")
+        #expect(folder.identitySource == .diskArbitration)
+        #expect(folder.partitionIdentifier == root.partitionIdentifier)
     }
 }
 
