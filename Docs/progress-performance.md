@@ -278,11 +278,14 @@ an M3 Pro's internal SSD, Debug build, nine interleaved runs each, measured with
 | Verification after copy | 1.34–4.75 s | 1.86 s |
 | Verification alongside copy | 0.88–5.76 s | 2.57 s |
 
-Both destinations on one fast SSD are the case overlap helps least, since the
-copy and the read-back compete for the same device. Once the read-back stopped
-coming from memory, overlap there became slower at the median and far more
-variable; an earlier measurement, taken before `F_NOCACHE`, showed it winning
-(2.44–3.32 s against 1.77–2.22 s) only because its reads were served from cache.
+In that benchmark the source sits on the same SSD as both destinations, so the
+copy's reads, its writes and the read-back all compete for one device. Once the
+read-back stopped coming from memory, overlap there became slower at the median
+and far more variable; an earlier measurement, taken before `F_NOCACHE`, showed
+it winning (2.44–3.32 s against 1.77–2.22 s) only because its reads were served
+from cache. No real transfer has that shape: the source is a card, and the card
+is the slowest device in the chain. The real-hardware table below is the one the
+default rests on.
 The network case is the one the change is for; `measureNetworkBackup` now runs
 both shapes back to back:
 
@@ -305,6 +308,44 @@ row that justifies `overlapVerification` and `separateDeviceConcurrency` as
 defaults. Before `F_NOCACHE` the same benchmark measured 26.6–27.6 s against
 18.1–21.8 s; the share's own timings vary from run to run more than either
 change accounts for.
+
+### Measured on real hardware
+
+`ProgressBenchmark/measureRealHardware` copies from a real card with the
+coordinator's own I/O path. Each run takes its own unread 0.9 GB slice of the
+card, so no run reads source pages an earlier one left in memory, and the two
+shapes alternate which goes first. M3 Pro, Debug build, a 128 GB card of Canon
+R7 CR3 and JPG pairs in a SanDisk SDDR-C751 USB reader; the internal SSD, a 1 TB
+SanDisk Extreme USB SSD (`photos_staging`), and the `files-fast` NFS share.
+Three rounds per configuration, every run verified:
+
+| Destinations | Verification after copy | Verification alongside copy | Faster |
+| --- | --- | --- | --- |
+| Internal + external SSD | 10.8–11.5 s (mean 11.1) | 8.3–9.3 s (mean 8.7) | 22% |
+| Internal SSD + NFS | 40.9–43.6 s (mean 42.4) | 28.2–30.6 s (mean 29.7) | 30% |
+| External SSD + NFS | 46.4–67.5 s (mean 55.0) | 30.1–40.8 s (mean 34.3) | 38% |
+| External SSD alone | 9.4–10.5 s (mean 10.0) | 7.5–8.9 s (mean 8.1) | 19% |
+| Internal SSD alone | 8.2–8.9 s (mean 8.6) | 7.2–8.2 s (mean 7.6) | 12% |
+| NFS alone | 40.2–51.6 s (mean 45.7) | 32.8–38.7 s (mean 36.1) | 21% |
+
+Overlap was faster in all eighteen paired runs, including a single destination,
+where the copy and the read-back share one device. The card is the bottleneck:
+while it delivers file N+1, reading file N back from an SSD or the share fits in
+time the destination would otherwise spend idle. That is why
+`overlapVerification` is on for every destination rather than only for
+destinations on separate hardware. The pairs above that are provably apart also
+read their destinations back two at a time (`separateDeviceConcurrency`).
+
+```bash
+CARDVAULT_BENCH_SOURCE=/Volumes/CARD CARDVAULT_BENCH_PRIMARY=/path/on/primary CARDVAULT_BENCH_BACKUP=/path/on/backup \
+  CARDVAULT_BENCH_SLICE_BYTES=900000000 CARDVAULT_BENCH_ROUNDS=3 \
+  swift test --disable-sandbox -Xswiftc -DCARDVAULT_BENCHMARK --filter ProgressBenchmark/measureRealHardware
+```
+
+`CARDVAULT_BENCH_SKIP_BYTES` starts each configuration further into the card, so
+successive configurations also read unread photos. A destination folder must not
+be under `/private`: the containment check resolves that prefix differently on its
+two sides and refuses every copy.
 
 ## What did not change
 
