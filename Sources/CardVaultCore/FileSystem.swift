@@ -466,8 +466,8 @@ public actor LocalFileSystem {
 
     /// Both dates in a single `setattrlist(2)`. `FileManager.setAttributes` takes
     /// one date per call and issues one request per call, which on a network
-    /// destination is a round trip per date: 24.3 ms per file against an SMB
-    /// share where this costs 14.1 ms (`Docs/progress-performance.md`). It also
+    /// destination is a round trip per date: 18.9–20.0 ms per file against an
+    /// SMB share where this costs 14.2–14.8 ms (`Docs/progress-performance.md`). It also
     /// retires the ordering hazard the per-date path has to work around, since
     /// the kernel applies both times in one operation and neither can disturb
     /// the other.
