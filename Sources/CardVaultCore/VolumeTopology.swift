@@ -228,6 +228,7 @@ public struct VolumeIdentityResolver: Sendable {
     private let provider: VolumeTopologyProvider?
     private let factsProvider: @Sendable (URL) -> URLResourceVolumeFacts
     private let mountProvider: @Sendable (URL) -> MountFacts?
+    private let mountPointProvider: @Sendable (URL) -> URL?
 
     public init(provider: VolumeTopologyProvider?) {
         self.init(provider: provider, factsProvider: URLResourceVolumeFacts.read(from:))
@@ -235,10 +236,17 @@ public struct VolumeIdentityResolver: Sendable {
 
     public init(provider: VolumeTopologyProvider?,
                 factsProvider: @escaping @Sendable (URL) -> URLResourceVolumeFacts,
-                mountProvider: @escaping @Sendable (URL) -> MountFacts? = MountFacts.read(from:)) {
+                mountProvider: @escaping @Sendable (URL) -> MountFacts? = MountFacts.read(from:),
+                mountPointProvider: @escaping @Sendable (URL) -> URL? = VolumeIdentityResolver.mountPoint(of:)) {
         self.provider = provider
         self.factsProvider = factsProvider
         self.mountProvider = mountProvider
+        self.mountPointProvider = mountPointProvider
+    }
+
+    /// The root of the volume a path lives on, as the URL resource keys report it.
+    public static func mountPoint(of url: URL) -> URL? {
+        try? url.resourceValues(forKeys: [.volumeURLKey]).volume
     }
 
     public func identity(for url: URL, defaultName: String, assumeRemovable: Bool = false) -> VolumeIdentity {
@@ -248,7 +256,13 @@ public struct VolumeIdentityResolver: Sendable {
         // volume is a network mount is the mount's answer to give, not something inferred from
         // which identity source happened to succeed.
         let networkOrigin = mountProvider(url)?.networkOrigin
-        guard let node = try? provider?.topology(forVolumeAt: url) else {
+        // `DADiskCreateFromVolumePath` answers only for a mount point and returns nothing for
+        // any path below one, and the folder a user picks is almost never the volume root.
+        // Asking about the picked folder therefore sent nearly every identity to the fallback,
+        // which may never claim two paths share a device. The mount point is resolved here, once,
+        // so every caller gets Disk Arbitration's answer for the volume it actually chose.
+        let volumeRoot = mountPointProvider(url) ?? url
+        guard let node = try? provider?.topology(forVolumeAt: volumeRoot) else {
             return VolumeIdentity(
                 volumeUUID: facts.volumeUUID,
                 resourceIdentifier: facts.volumeUUID?.uuidString,
@@ -262,7 +276,12 @@ public struct VolumeIdentityResolver: Sendable {
                 networkOrigin: networkOrigin
             )
         }
-        let volumeUUID = node.volumeUUID ?? facts.volumeUUID
+        // For the boot volume Disk Arbitration describes the sealed system snapshot mounted at
+        // `/`, whose UUID is replaced by every macOS update; a home-folder destination keyed on
+        // it would stop matching its own history after one. The URL keys report a UUID that
+        // survives updates, and agree with Disk Arbitration's for every other volume, so theirs
+        // wins and Disk Arbitration contributes the device topology it alone can describe.
+        let volumeUUID = facts.volumeUUID ?? node.volumeUUID
         return VolumeIdentity(
             volumeUUID: volumeUUID,
             resourceIdentifier: volumeUUID?.uuidString ?? node.partitionIdentifier,
