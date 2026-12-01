@@ -370,8 +370,10 @@ public actor LocalFileSystem {
     /// unpredictable share of each transfer, so a corruption in transit that left
     /// those pages intact would have been reported as a match
     /// (`Docs/network-destinations.md`). The hint is set on every destination
-    /// now. On a share it costs nothing on the copy and about 9% on the transfer,
-    /// because the read-back it slows down overlaps the next file's copy.
+    /// now. On a share it costs nothing on the copy, and about 9% on the transfer
+    /// over NFS and 32% over SMB (`Docs/progress-performance.md`). NFS hides most
+    /// of it behind the next file's copy; SMB had been answering every read-back
+    /// from memory, so there the whole read-back is new work.
     ///
     /// Best effort in two senses: a refused hint leaves a copy as trustworthy as
     /// it was before this existed, and reaching the server is still weaker than
