@@ -153,6 +153,35 @@ Avoiding them is a property of the share, not of the app. Neither of these has b
 Removing them from an archive afterwards, for example with `dot_clean -m`, is the user's call to
 make on their own copy.
 
+## What a verified copy on a share proves
+
+Every copy is verified the same way wherever it lands: the source's SHA-256 is
+recorded as the card is read, the destination copy is closed and flushed, its
+size is checked, and its SHA-256 is recomputed by reading it back. On a local
+destination `F_NOCACHE` makes that read-back reach the device, so the digest
+describes what the disk holds ([progress-performance.md](progress-performance.md)).
+
+On a share it does not, today. Measured with `NetworkVerificationCacheProbe`
+against an NFSv3 export, the client answers the read-back from its own page cache
+for most files — all or nothing per file, and which files vary by a factor of
+three between runs of the same probe. The bytes are still confirmed to match the
+source; what is not confirmed is that they came back from the server. #108 tracks
+this.
+
+A second limit does not go away even once the read reaches the server. The server
+has its own cache, and a ZFS export will answer a read of a file it just wrote
+out of ARC. So a network read-back can confirm what the server *returns* for that
+file, never what its disks hold. The `fsync` at the end of each copy is what makes
+the server commit the bytes to its own storage; it is the strongest durability
+statement available from this side of the wire, and it is the step that costs the
+most per file on a slow pool.
+
+What a verified copy on a share therefore means: the bytes left this machine
+matching the card's digest, the server acknowledged a COMMIT of them, and the
+digest read back afterwards matched. That is weaker than the same sentence about a
+local disk, and it is the reason CardVault's promise is still only that a card is
+safe to *eject*.
+
 ## Speed
 
 CardVault does not change mounts. These are settings the user controls, and the first things to

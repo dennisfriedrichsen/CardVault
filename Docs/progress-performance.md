@@ -234,9 +234,37 @@ it would read memory every time.
 `copyExclusive` now sets `F_NOCACHE` on each destination that `fstatfs` reports
 as `MNT_LOCAL`. That removes the dependence on timing, and at card-reader
 speeds the hint costs nothing. Its cost only appears once a source can feed a
-destination faster than about 450 MB/s. Network mounts are left alone: reopening
-the file is what reaches the server there, and `F_NOCACHE` is no bypass
-([network-destinations.md](network-destinations.md)).
+destination faster than about 450 MB/s.
+
+Network mounts are left alone, and the reason given here used to be that
+reopening the file is what reaches the server there. That was asserted, never
+measured. `NetworkVerificationCacheProbe` measures it, bracketing each read-back
+with `nfsstat -c` so the server's own view decides: READ RPCs at the mount's
+`rsize` are the bytes the server actually served. Against an NFSv3 share,
+24 x 6 MiB per mode, four runs:
+
+| Read-back of a freshly copied file | Bytes from the server |
+| --- | --- |
+| CardVault's order: copy, dates, read back | 21%, 21%, 50%, 50% across runs |
+| The same without the date write | 25%, 25%, 33%, 63% |
+| `F_NOCACHE` on the read handle | 4%, 13%, 38%, 50% |
+| `F_FLUSH_DATA` before the read | 17%, 17%, 25%, 38% |
+| `msync(MS_INVALIDATE)` before the read | 100%, every file, every run |
+
+The outcome is all or nothing per file: a file is either read entirely from the
+server at share speed (40-65 MB/s here) or entirely from memory at 400-1400 MB/s,
+and `mincore` residency agrees with the RPC count exactly, so it does describe an
+NFS file after all. Which files land which way is eviction luck, and it moves by
+a factor of three between runs of the same probe. So on a network destination the
+read-back currently proves an unpredictable fraction of each transfer.
+
+`F_NOCACHE` on the read side is no bypass, exactly as on a local resident file.
+`msync(MS_INVALIDATE)` is: it drops the cached pages, and every byte of every
+file then comes from the server. It is not wired into `copyExclusive` — at these
+rates it turns a 10 ms cached read-back into a 100-130 ms real one, which is a
+trade worth making deliberately rather than silently. See
+[network-destinations.md](network-destinations.md) for what a verified copy on a
+share can and cannot prove, and #108.
 
 ## Verification alongside the copy
 

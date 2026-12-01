@@ -300,3 +300,246 @@ extension VerificationCacheProbe {
         }
     }
 }
+
+// MARK: - Network destinations
+
+/// `copyExclusive` sets `F_NOCACHE` only on a destination `fstatfs` reports as
+/// `MNT_LOCAL`. Network mounts are excluded on the strength of a claim in
+/// `Docs/progress-performance.md` that reopening the file is what reaches the
+/// server there — a claim the probe above never measured, because every arm of
+/// it runs against a card and a local disk.
+///
+/// This arm measures it. mincore residency alone cannot settle it: pages the
+/// client holds for an NFS file may or may not be described the way local ones
+/// are. The server's own view is the ground truth, so each read-back is bracketed
+/// by `nfsstat -c` and the READ RPCs are converted to bytes at the mount's
+/// `rsize`. The source is generated locally and is deliberately uninteresting:
+/// the question is what the destination read-back touches.
+///
+/// Opt-in:
+///
+///     CARDVAULT_CACHE_PROBE_NETWORK_DEST=/Volumes/share \
+///     swift test --disable-sandbox --filter NetworkVerificationCacheProbe
+@Suite("Verification cache residency on a network destination",
+       .enabled(if: ProcessInfo.processInfo.environment["CARDVAULT_CACHE_PROBE_NETWORK_DEST"] != nil),
+       .serialized)
+struct NetworkVerificationCacheProbe {
+    /// How the read-back is performed, to find one that reaches the server.
+    enum ReadMode: String, CaseIterable {
+        /// CardVault's own order: copy, carry the dates over, read back.
+        case dates = "copy+dates"
+        /// The same without the date write, to show what the SETATTR is worth.
+        case noDates = "copy only"
+        /// `F_NOCACHE` on the read handle. The local table above shows it does
+        /// not evict an already-resident file; this asks whether NFS differs.
+        case noCacheRead = "copy+dates, F_NOCACHE read"
+        /// `F_FLUSH_DATA` on a handle to the file before reading it back.
+        case flushData = "copy+dates, F_FLUSH_DATA"
+        /// `msync(MS_INVALIDATE)` over a mapping of the copy, which asks for the
+        /// cached pages to be dropped rather than merely flushed.
+        case msyncInvalidate = "copy+dates, MS_INVALIDATE"
+
+        var appliesDates: Bool { self != .noDates }
+    }
+
+    @Test func networkResidencyAtVerification() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let destParent = URL(filePath: try #require(env["CARDVAULT_CACHE_PROBE_NETWORK_DEST"]),
+                             directoryHint: .isDirectory)
+        let fileBytes = Int64(env["CARDVAULT_CACHE_PROBE_FILE_BYTES"] ?? "") ?? 6 * 1_048_576
+        let perMode = Int(env["CARDVAULT_CACHE_PROBE_FILES"] ?? "") ?? 24
+
+        let facts = mountFacts(destParent)
+        print("probe: destination \(destParent.path) local=\(facts.isLocal) fs=\(facts.fileSystem) "
+              + "rsize=\(facts.readSize ?? 0)")
+        // A local destination would be answering a different question: there
+        // `copyExclusive` sets F_NOCACHE and the local arm already covers it.
+        try #require(!facts.isLocal, "this arm needs a network mount; \(destParent.path) is local")
+
+        let drift = try driftSample()
+        print("probe: idle RPC drift over 2 s: Read +\(drift.read) Getattr +\(drift.getattr)")
+
+        let sourceRoot = FileManager.default.temporaryDirectory
+            .appending(path: "cardvault-netprobe-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sourceRoot, withIntermediateDirectories: true)
+        let dest = destParent.appending(path: ".cardvault-cache-probe-\(UUID().uuidString)",
+                                        directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: sourceRoot)
+            try? FileManager.default.removeItem(at: dest)
+        }
+
+        let fs = LocalFileSystem()
+        let creationSupported = await fs.supportsCreationDates(in: dest)
+        print("probe: destination stores creation dates: \(creationSupported)")
+        // Dates far from now, so a read-back cannot agree by coincidence.
+        let taken = Date(timeIntervalSince1970: 1_500_000_000)
+
+        var rows: [(mode: ReadMode, index: Int, resident: Double, reads: Int,
+                    serverFraction: Double, mbps: Double)] = []
+        for mode in ReadMode.allCases {
+            for index in 0..<perMode {
+                let source = sourceRoot.appending(path: "\(mode.rawValue.replacing(" ", with: "-"))-\(index).CR3")
+                try Data(repeating: UInt8(index &+ 1), count: Int(fileBytes)).write(to: source)
+                let target = dest.appending(path: source.lastPathComponent)
+
+                // The coordinator's order: hash the source, copy, then dates.
+                let sum = try await fs.checksum(source, expectedSize: fileBytes)
+                let failures = try await fs.copyExclusive(from: source, to: [target],
+                                                          expectedSize: fileBytes, expectedChecksum: sum)
+                try #require(failures == [nil], "copy failed: \(String(describing: failures))")
+                if mode.appliesDates {
+                    _ = try await fs.applyTimestamps(to: target, creationDate: taken, modificationDate: taken,
+                                                     creationDatesSupported: creationSupported,
+                                                     tolerance: TimestampTolerance.exact)
+                }
+                if mode == .flushData { flushData(target) }
+                if mode == .msyncInvalidate { invalidate(target) }
+
+                let resident = try residency(target)
+                let before = try counters()
+                let start = Date()
+                switch mode {
+                case .noCacheRead:
+                    try readNetworkNoCache(target)
+                default:
+                    let readBack = try await fs.checksum(target, expectedSize: fileBytes)
+                    #expect(readBack == sum)
+                }
+                let seconds = Date().timeIntervalSince(start)
+                let after = try counters()
+
+                // READ RPCs at the mount's rsize are what the server actually served.
+                let reads = after.read - before.read
+                let serverBytes = Double(reads) * Double(facts.readSize ?? 32768)
+                rows.append((mode, index, resident, reads, serverBytes / Double(fileBytes),
+                             Double(fileBytes) / 1e6 / seconds))
+                try? FileManager.default.removeItem(at: source)
+            }
+        }
+
+        print("\nprobe: read-back of a \(mb(fileBytes)) MB copy, \(perMode) files per mode")
+        print("probe:   mode                        file  mincore  READ RPCs  from server   read MB/s")
+        for row in rows {
+            print("probe:   \(String(format: "%-26s", (row.mode.rawValue as NSString).utf8String!))  "
+                  + "\(String(format: "%4d", row.index))  "
+                  + "\(String(format: "%7s", (pct(row.resident) as NSString).utf8String!))  "
+                  + "\(String(format: "%9d", row.reads))  "
+                  + "\(String(format: "%11s", (pct(row.serverFraction) as NSString).utf8String!))  "
+                  + "\(String(format: "%10s", (fmt(row.mbps) as NSString).utf8String!))")
+        }
+        print("\nprobe: summary")
+        print("probe:   mode                        mincore  from server  files served whole by: server / cache / part")
+        for mode in ReadMode.allCases {
+            let slice = rows.filter { $0.mode == mode }
+            guard !slice.isEmpty else { continue }
+            let whole = slice.count { $0.serverFraction >= 0.95 }
+            let none = slice.count { $0.serverFraction <= 0.05 }
+            print("probe:   \(String(format: "%-26s", (mode.rawValue as NSString).utf8String!))  "
+                  + "\(String(format: "%7s", (pct(mean(slice.map(\.resident))) as NSString).utf8String!))  "
+                  + "\(String(format: "%11s", (pct(mean(slice.map(\.serverFraction))) as NSString).utf8String!))  "
+                  + "\(String(format: "%37s", ("\(whole) / \(none) / \(slice.count - whole - none)" as NSString).utf8String!))")
+        }
+        print("probe: a mode whose \"from server\" is below 100% verified part of the file from memory.")
+    }
+}
+
+/// Whether the destination is a local device, and the block size every read of it
+/// costs a round trip at.
+private func mountFacts(_ url: URL) -> (isLocal: Bool, fileSystem: String, readSize: Int?) {
+    var st = statfs()
+    guard statfs(url.path, &st) == 0 else { return (true, "unknown", nil) }
+    let name = withUnsafePointer(to: st.f_fstypename) {
+        $0.withMemoryRebound(to: CChar.self, capacity: Int(MFSTYPENAMELEN)) { String(cString: $0) }
+    }
+    // `nfsstat -m` is the only place the negotiated rsize is reported; the
+    // server may have talked the mount down from what was asked for.
+    var readSize: Int?
+    if let text = try? run("/usr/bin/nfsstat", ["-m"]) {
+        for block in text.components(separatedBy: "\n\n") where block.contains(url.path) || block.contains(name) {
+            if let match = block.firstMatch(of: /rsize=(\d+)/) { readSize = Int(match.1); break }
+        }
+    }
+    return (st.f_flags & UInt32(MNT_LOCAL) != 0, name, readSize)
+}
+
+/// NFSv3 client RPC counts, which are per host rather than per mount: anything
+/// else talking to a share adds to them, so the probe reports idle drift first.
+private func counters() throws -> (read: Int, getattr: Int, setattr: Int) {
+    let text = try run("/usr/bin/nfsstat", ["-c"])
+    guard let sectionStart = text.range(of: "NFSv3 RPC Counts:")?.upperBound else { return (0, 0, 0) }
+    let tail = text[sectionStart...]
+    let sectionEnd = tail.range(of: "NLM RPC Counts:")?.lowerBound ?? tail.endIndex
+    // The section is rows of labels each followed by a row of counts in the same
+    // order, so labels accumulate until a number appears and the two are zipped.
+    var values: [String: Int] = [:]
+    var labels: [String] = []
+    var numbers: [Int] = []
+    func commit() {
+        for (label, number) in zip(labels, numbers) { values[label] = number }
+        labels = []
+        numbers = []
+    }
+    for token in tail[..<sectionEnd].split(whereSeparator: \.isWhitespace).map(String.init) {
+        if let number = Int(token) {
+            numbers.append(number)
+        } else {
+            if !numbers.isEmpty { commit() }
+            labels.append(token)
+        }
+    }
+    commit()
+    return (values["Read"] ?? 0, values["Getattr"] ?? 0, values["Setattr"] ?? 0)
+}
+
+private func driftSample() throws -> (read: Int, getattr: Int) {
+    let before = try counters()
+    Thread.sleep(forTimeInterval: 2)
+    let after = try counters()
+    return (after.read - before.read, after.getattr - before.getattr)
+}
+
+private func run(_ executable: String, _ arguments: [String]) throws -> String {
+    let process = Process()
+    process.executableURL = URL(filePath: executable)
+    process.arguments = arguments
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return String(decoding: data, as: UTF8.self)
+}
+
+/// `F_NOCACHE` on the read side, with the read performed the way `checksum` does.
+private func readNetworkNoCache(_ url: URL) throws {
+    let fd = open(url.path, O_RDONLY)
+    guard fd >= 0 else { throw POSIXError(.EIO) }
+    defer { close(fd) }
+    _ = fcntl(fd, F_NOCACHE, 1)
+    var buffer = [UInt8](repeating: 0, count: 1 << 20)
+    while read(fd, &buffer, buffer.count) > 0 {}
+}
+
+/// Asks for the file's cached pages to be dropped. On a local mount this is the
+/// nearest thing to eviction a process can request without unmounting.
+private func invalidate(_ url: URL) {
+    let fd = open(url.path, O_RDONLY)
+    guard fd >= 0 else { return }
+    defer { close(fd) }
+    var st = stat()
+    guard fstat(fd, &st) == 0, st.st_size > 0 else { return }
+    let length = Int(st.st_size)
+    guard let map = mmap(nil, length, PROT_READ, MAP_SHARED, fd, 0), map != MAP_FAILED else { return }
+    defer { munmap(map, length) }
+    _ = msync(map, length, MS_INVALIDATE)
+}
+
+private func flushData(_ url: URL) {
+    let fd = open(url.path, O_RDONLY)
+    guard fd >= 0 else { return }
+    defer { close(fd) }
+    _ = fcntl(fd, F_FLUSH_DATA)
+}
