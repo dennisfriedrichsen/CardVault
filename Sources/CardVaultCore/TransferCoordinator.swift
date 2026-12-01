@@ -26,11 +26,16 @@ public struct TransferTimings: Sendable, Equatable {
     public let copy: Duration
     public let verify: Duration
     public let total: Duration
+    /// True when files were read back while later ones copied. `verify` then measures only
+    /// what was left after the last copy, often under a second, and reported on its own it
+    /// would read as verification having been skipped rather than done alongside the copy.
+    public let verifiedDuringCopy: Bool
 
-    public init(copy: Duration, verify: Duration, total: Duration) {
+    public init(copy: Duration, verify: Duration, total: Duration, verifiedDuringCopy: Bool = false) {
         self.copy = copy
         self.verify = verify
         self.total = total
+        self.verifiedDuringCopy = verifiedDuringCopy
     }
 }
 
@@ -172,7 +177,8 @@ public actor TransferCoordinator {
             var outcome = try await finish(plan: plan, manifest: &manifest, locations: locations)
             outcome.timings = TransferTimings(copy: Self.duration(from: copyBegan, to: copyEnded),
                                               verify: Self.duration(from: verifyBegan, to: verifyEnded),
-                                              total: Self.duration(from: began, to: now()))
+                                              total: Self.duration(from: began, to: now()),
+                                              verifiedDuringCopy: !readBackDuringCopy.isEmpty)
             return outcome
         } catch is CancellationError {
             manifest.state = .cancelled
