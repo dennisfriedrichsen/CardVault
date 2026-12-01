@@ -618,6 +618,21 @@ struct CoreTests {
             }
         }
     }
+
+    @Test("A local copy leaves nothing in memory for verification to read instead of the disk")
+    func localCopyBypassesCache() async throws {
+        try await withTemporaryDirectory { root in
+            let source = root.appending(path: "source.CR3")
+            let payload = Data((0..<(8 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+            try payload.write(to: source)
+            let target = root.appending(path: "copy/source.CR3")
+            let failures = try await LocalFileSystem().copyExclusive(from: source, to: [target],
+                                                                     expectedSize: Int64(payload.count))
+            #expect(failures == [nil])
+            #expect(try residency(target) < 0.01)
+            #expect(try Data(contentsOf: target) == payload)
+        }
+    }
 }
 
 private func makePlan(source: URL, destinations: [URL], files: [SourceFile]) -> TransferPlan {
