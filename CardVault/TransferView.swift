@@ -645,18 +645,20 @@ private struct ProgressPanel: View {
     /// verification, and a copy time alone would read as a finished transfer.
     private var summary: (text: String, spoken: String)? {
         guard !isStopped, let timings = model.outcome?.timings else { return nil }
-        let total = Self.durationText(timings.total)
-        let copy = Self.durationText(timings.copy)
-        let verify = Self.durationText(timings.verify)
-        return ("Took \(total) · Copy \(copy) · Verify \(verify)",
-                "Transfer took \(total). Copying took \(copy), verifying took \(verify).")
+        func shown(_ duration: Duration) -> String { Self.durationText(duration, spoken: false) }
+        func spoken(_ duration: Duration) -> String { Self.durationText(duration, spoken: true) }
+        return ("Took \(shown(timings.total)) · Copy \(shown(timings.copy)) · Verify \(shown(timings.verify))",
+                "Transfer took \(spoken(timings.total)). Copying took \(spoken(timings.copy)), "
+                    + "verifying took \(spoken(timings.verify)).")
     }
 
-    private static func durationText(_ duration: Duration) -> String {
-        guard duration >= .seconds(1) else { return "<1s" }
+    /// Narrow on screen so three durations fit the title-row slot the estimate
+    /// uses; spelled out for VoiceOver, which would read "3m" as metres.
+    private static func durationText(_ duration: Duration, spoken: Bool) -> String {
+        guard duration >= .seconds(1) else { return spoken ? "less than a second" : "<1s" }
         let seconds = min(duration.components.seconds, 60 * 60 * 99)
         return Duration.seconds(seconds)
-            .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
+            .formatted(.units(allowed: [.hours, .minutes, .seconds], width: spoken ? .wide : .narrow))
     }
 
     /// Photo bytes, not work bytes: with two destinations the work rate is three
