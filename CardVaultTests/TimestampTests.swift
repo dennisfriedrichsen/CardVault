@@ -164,6 +164,28 @@ struct TimestampTests {
         }
     }
 
+    @Test("Writing both dates in one request leaves both dates exact")
+    func bothDatesAreWrittenTogether() async throws {
+        try await withTimestampFixture { fixture in
+            // The combined write is the fast path on a share, so it is the one
+            // that has to keep both promises the per-date path made: sub-second
+            // precision, and a modification time that does not disturb the
+            // birth time written alongside it.
+            let shot = Date(timeIntervalSince1970: 1_700_000_001.25)
+            let filed = Date(timeIntervalSince1970: 1_700_000_123.75)
+            let target = fixture.sourceURL("first.CR3")
+            let outcome = try await LocalFileSystem().applyTimestamps(
+                to: target, creationDate: shot, modificationDate: filed,
+                creationDatesSupported: true, tolerance: TimestampTolerance.exact)
+
+            #expect(outcome.creationDate == .applied)
+            #expect(outcome.modificationDate == .applied)
+            let dates = try fixture.dates(of: target)
+            #expect(dates.creation == shot)
+            #expect(dates.modification == filed)
+        }
+    }
+
     // MARK: - Schema
 
     @Test("A manifest written before timestamps were recorded still decodes")

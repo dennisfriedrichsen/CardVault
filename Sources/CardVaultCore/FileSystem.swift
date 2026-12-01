@@ -153,18 +153,27 @@ public actor LocalFileSystem {
 
     private let injector: FaultInjector?
     private let chunkBytes: Int
+    private let keepNetworkCopiesOutOfCache: Bool
     private let fileManager = FileManager()
 
-    public init(injector: FaultInjector? = nil, chunkBytes: Int = TransferTuning.default.chunkBytes) {
+    /// `keepNetworkCopiesOutOfCache` is what makes a network copy's read-back
+    /// reach the server. Turning it off reverts to hinting local destinations
+    /// only, which is what shipped before #108 and is kept so
+    /// `ProgressBenchmark.measureNetworkCacheHint` can still price the
+    /// difference; nothing in the app passes false.
+    public init(injector: FaultInjector? = nil, chunkBytes: Int = TransferTuning.default.chunkBytes,
+                keepNetworkCopiesOutOfCache: Bool = true) {
         self.injector = injector
         self.chunkBytes = max(4096, chunkBytes)
+        self.keepNetworkCopiesOutOfCache = keepNetworkCopiesOutOfCache
     }
 
     /// Creates an independent file system actor that shares this one's fault
     /// injector and chunk size. Bounded-concurrency work needs separate actors
     /// because a single `LocalFileSystem` serialises every operation.
     public func makePeer() -> LocalFileSystem {
-        LocalFileSystem(injector: injector, chunkBytes: chunkBytes)
+        LocalFileSystem(injector: injector, chunkBytes: chunkBytes,
+                        keepNetworkCopiesOutOfCache: keepNetworkCopiesOutOfCache)
     }
 
     public func exists(_ url: URL) -> Bool { fileManager.fileExists(atPath: url.path) }
@@ -267,7 +276,7 @@ public actor LocalFileSystem {
                 }
                 created = true
                 let handle = try FileHandle(forWritingTo: destination)
-                Self.keepOutOfCache(handle.fileDescriptor)
+                Self.keepOutOfCache(handle.fileDescriptor, includingNetwork: keepNetworkCopiesOutOfCache)
                 outputs.append(OpenCopy(slot: slot, url: destination, handle: handle, fault: fault))
             } catch {
                 // Content this copy did not create is never removed.
@@ -348,16 +357,32 @@ public actor LocalFileSystem {
         return failures
     }
 
-    /// Verification must read a copy from the device. A page this write leaves
-    /// in the unified buffer cache would answer that read from memory instead,
-    /// which proves the kernel holds the right bytes, not the disk. Measured on
-    /// an 8 GB Mac: every fresh copy was fully resident, and F_NOCACHE writes
-    /// left none resident while costing nothing at card-reader speeds.
-    /// Local mounts only: on NFS and SMB the reopen before verification is what
-    /// reaches the server, and F_NOCACHE is no bypass there
-    /// (`Docs/network-destinations.md`). Best effort, because a refused hint
-    /// leaves a copy as trustworthy as it was before this existed.
-    private static func keepOutOfCache(_ descriptor: Int32) {
+    /// Verification must read a copy back from the thing that stores it. A page
+    /// this write leaves in the unified buffer cache would answer that read from
+    /// memory instead, which proves the kernel holds the right bytes, not the
+    /// disk. Measured on an 8 GB Mac: every fresh copy was fully resident, and
+    /// F_NOCACHE writes left none resident while costing nothing at card-reader
+    /// speeds.
+    ///
+    /// This used to be local mounts only, on the grounds that reopening the file
+    /// is what reaches the server on NFS and SMB. That was never measured and is
+    /// false: the client answered the read-back from its own page cache for an
+    /// unpredictable share of each transfer, so a corruption in transit that left
+    /// those pages intact would have been reported as a match
+    /// (`Docs/network-destinations.md`). The hint is set on every destination
+    /// now. On a share it costs nothing on the copy, and about 9% on the transfer
+    /// over NFS and 32% over SMB (`Docs/progress-performance.md`). NFS hides most
+    /// of it behind the next file's copy; SMB had been answering every read-back
+    /// from memory, so there the whole read-back is new work.
+    ///
+    /// Best effort in two senses: a refused hint leaves a copy as trustworthy as
+    /// it was before this existed, and reaching the server is still weaker than
+    /// reaching a local device, since the server may answer out of its own cache.
+    private static func keepOutOfCache(_ descriptor: Int32, includingNetwork: Bool) {
+        guard !includingNetwork else {
+            _ = fcntl(descriptor, F_NOCACHE, 1)
+            return
+        }
         var mount = statfs()
         guard fstatfs(descriptor, &mount) == 0, mount.f_flags & UInt32(MNT_LOCAL) != 0 else { return }
         _ = fcntl(descriptor, F_NOCACHE, 1)
@@ -424,16 +449,29 @@ public actor LocalFileSystem {
         }
         if modificationDate == nil { outcome.modificationDate = .unrecorded }
 
+        // Both dates in one request where both are wanted: on a share each
+        // separate write is its own round trip. A refusal falls through to the
+        // per-date path below, which costs an extra round trip only when the
+        // destination was going to refuse anyway.
+        var wroteTogether = false
+        if outcome.creationDate == .pending, outcome.modificationDate == .pending,
+           let creationDate, let modificationDate {
+            wroteTogether = Self.setBothDates(path: url.path,
+                                              creation: creationDate, modification: modificationDate)
+        }
+
         // Creation first, so that a file system which touches the modification
         // time as a side effect of the birth-time write cannot undo the date
         // that actually matters.
-        if outcome.creationDate == .pending, let creationDate {
-            do { try fileManager.setAttributes([.creationDate: creationDate], ofItemAtPath: url.path) }
-            catch { outcome.creationDate = .failed; failure = error }
-        }
-        if outcome.modificationDate == .pending, let modificationDate {
-            do { try fileManager.setAttributes([.modificationDate: modificationDate], ofItemAtPath: url.path) }
-            catch { outcome.modificationDate = .failed; failure = error }
+        if !wroteTogether {
+            if outcome.creationDate == .pending, let creationDate {
+                do { try fileManager.setAttributes([.creationDate: creationDate], ofItemAtPath: url.path) }
+                catch { outcome.creationDate = .failed; failure = error }
+            }
+            if outcome.modificationDate == .pending, let modificationDate {
+                do { try fileManager.setAttributes([.modificationDate: modificationDate], ofItemAtPath: url.path) }
+                catch { outcome.modificationDate = .failed; failure = error }
+            }
         }
 
         // Read back from a fresh URL: resource values are cached per instance,
@@ -449,6 +487,40 @@ public actor LocalFileSystem {
         }
         if outcome.hasFailure, let failure { outcome.error = String(describing: failure) }
         return outcome
+    }
+
+    /// Both dates in a single `setattrlist(2)`. `FileManager.setAttributes` takes
+    /// one date per call and issues one request per call, which on a network
+    /// destination is a round trip per date: 18.9–20.0 ms per file against an
+    /// SMB share where this costs 14.2–14.8 ms (`Docs/progress-performance.md`). It also
+    /// retires the ordering hazard the per-date path has to work around, since
+    /// the kernel applies both times in one operation and neither can disturb
+    /// the other.
+    ///
+    /// Returns false when the call was refused, leaving the caller to retry one
+    /// date at a time: a combined refusal says nothing about *which* date the
+    /// destination would not take, and `TimestampOutcome` promises that
+    /// attribution per date.
+    private static func setBothDates(path: String, creation: Date, modification: Date) -> Bool {
+        var list = attrlist()
+        list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        // The buffer is read in bitmap order, and ATTR_CMN_CRTIME precedes
+        // ATTR_CMN_MODTIME, so the creation time is the first field below.
+        list.commonattr = attrgroup_t(ATTR_CMN_CRTIME) | attrgroup_t(ATTR_CMN_MODTIME)
+        var times = (timeValue(creation), timeValue(modification))
+        return withUnsafeMutableBytes(of: &times) { buffer in
+            setattrlist(path, &list, buffer.baseAddress, buffer.count, 0) == 0
+        }
+    }
+
+    /// `setattrlist` takes whole nanoseconds, so the sub-second part of a time
+    /// the card actually recorded has to be carried across rather than truncated
+    /// to the second.
+    private static func timeValue(_ date: Date) -> timespec {
+        let seconds = date.timeIntervalSince1970
+        let whole = floor(seconds)
+        let nanoseconds = ((seconds - whole) * 1_000_000_000).rounded()
+        return timespec(tv_sec: Int(whole), tv_nsec: min(Int(nanoseconds), 999_999_999))
     }
 
     private func agrees(_ readBack: Date?, _ expected: Date, _ tolerance: TimeInterval) -> Bool {

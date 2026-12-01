@@ -57,12 +57,13 @@ Both values are estimates and are labelled as such in the UI ("Estimated ·
 | `destinationConcurrency` | 1 | Sequential by default. See below. |
 | `separateDeviceConcurrency` | 2 | Used instead when every destination is provably on its own hardware. See "Verification alongside the copy". |
 | `overlapVerification` | true | File N is read back while file N+1 copies. See "Verification alongside the copy". |
+| `prefetchSourceHash` | true | File N+1 is hashed on the card while file N is written. See "Hashing the next file during the write". |
 | `networkManifestBatchFiles` | 16 | A network destination's record is saved once per this many files. See "Work per file in the copy phase". |
 | `networkManifestBatchBytes` | 512 MiB | Caps a batch of large video files, so a crash mid-batch costs at most this much re-copying. |
 | `localManifestBatchFiles` | 64 | A local destination's record is saved once per this many files. See "Local destinations". |
 | `localManifestBatchBytes` | 512 MiB | The same cap for local destinations: at SSD speeds, a few seconds of re-copying after a crash. |
 
-All eleven live in `TransferTuning`, are injected into `TransferCoordinator`, and
+All twelve live in `TransferTuning`, are injected into `TransferCoordinator`, and
 are internal tuning values rather than user-facing settings.
 
 ### Why the byte-count trigger was removed
@@ -208,6 +209,33 @@ within run-to-run noise (dual-destination: 1.5–3.9 s before, 1.9–3.1 s after
 Both destinations of that benchmark sit on the same fast flash, which is the case
 this change helps least; the network table above is where it shows.
 
+## Both dates in one request
+
+`FileManager.setAttributes` takes one date per call and issues one request per
+call, so carrying a source's creation and modification dates onto a copy cost
+two round trips on a share. `LocalFileSystem.applyTimestamps` writes both in a
+single `setattrlist(2)` where both are wanted, and falls back to the per-date
+calls when the combined write is refused — `TimestampOutcome` records a
+shortfall per date, and a combined refusal does not say which date caused it.
+
+Measured against an SMB share on the same NAS (`smbfs`, same Wi-Fi link), 40
+files per arm, three alternating rounds, each arm including the read-back that
+confirms the dates afterwards:
+
+| Date write | Per file |
+| --- | --- |
+| Two `setAttributes` calls | 18.9–20.0 ms |
+| One `setattrlist` | 14.2–14.8 ms |
+
+About 5 ms per file, and it retires an ordering hazard as well: the per-date
+path writes the creation date first because a file system that touches the
+modification time while setting a birth time would otherwise undo the date that
+matters, and one operation cannot do that to itself.
+
+NFS is unaffected, which the same measurement confirms: the export stores no
+birth time, `supportsCreationDates` establishes that once per destination, and
+only the modification date is ever written there — one request already.
+
 ## Verification reads the device, not the cache
 
 A copy's pages stay in the unified buffer cache after it is written. If
@@ -234,9 +262,106 @@ it would read memory every time.
 `copyExclusive` now sets `F_NOCACHE` on each destination that `fstatfs` reports
 as `MNT_LOCAL`. That removes the dependence on timing, and at card-reader
 speeds the hint costs nothing. Its cost only appears once a source can feed a
-destination faster than about 450 MB/s. Network mounts are left alone: reopening
-the file is what reaches the server there, and `F_NOCACHE` is no bypass
-([network-destinations.md](network-destinations.md)).
+destination faster than about 450 MB/s.
+
+Network mounts are left alone, and the reason given here used to be that
+reopening the file is what reaches the server there. That was asserted, never
+measured. `NetworkVerificationCacheProbe` measures it, bracketing each read-back
+with `nfsstat -c` so the server's own view decides: READ RPCs at the mount's
+`rsize` are the bytes the server actually served. Against an NFSv3 share,
+24 x 6 MiB per mode, four runs:
+
+| Read-back of a freshly copied file | Bytes from the server, range over six runs |
+| --- | --- |
+| CardVault's order: copy, dates, read back | 21-50% |
+| The same without the date write | 21-63% |
+| `F_NOCACHE` on the read handle | 4-50% |
+| `F_FLUSH_DATA` before the read | 13-38% |
+| `msync(MS_INVALIDATE)` before the read | 100%, every file, every run |
+| **`F_NOCACHE` on the *write* handle** | **100%, every file, every run** |
+
+The outcome is all or nothing per file: a file is either read entirely from the
+server at share speed (40-65 MB/s here) or entirely from memory at 400-1400 MB/s,
+and `mincore` residency agrees with the RPC count exactly, so it does describe an
+NFS file after all. Which files land which way is eviction luck, and it moves by
+a factor of three between runs of the same probe. So on a network destination the
+read-back currently proves an unpredictable fraction of each transfer.
+
+`F_NOCACHE` on the read side is no bypass, exactly as on a local resident file,
+and `F_FLUSH_DATA` does nothing either. Two things do work. `msync(MS_INVALIDATE)`
+drops the cached pages before the read. Better, `F_NOCACHE` on the *write* handle
+leaves nothing resident to begin with — the same hint `copyExclusive` already
+sets for local destinations and skipped here, which the sentence above was wrong
+to rule out: it was never the write side that was measured. The write-side hint
+costs nothing on the copy (35.3 against 34.7 MB/s to the share), needs no mapping
+of every verified file in the read-back path, and is a documented caching hint
+rather than an advisory side effect of `msync` that could stop working silently.
+
+So `copyExclusive` now sets the hint on every destination, and
+`keepNetworkCopiesOutOfCache` exists only so this benchmark can still price the
+difference. What it costs is not the copy but the
+read-back, which stops being a 620 MB/s read of memory and becomes a 49 MB/s read
+of the share — and most of that hides behind the next file's copy, so the
+transfer pays far less than the read-back does. `measureNetworkCacheHint`
+alternates the two settings and reports medians, because one pair of runs cannot
+separate a change this size from the share's own drift:
+
+| Network destination, 64 x 6 MiB, four rounds | Runs | Median | Per file |
+| --- | --- | --- | --- |
+| Cache hint on local destinations only (shipped) | 18.4, 18.7, 18.9, 18.5 s | 18.7 s | 0.29 s |
+| Cache hint on the network destination too | 20.4, 20.2, 20.3, 21.4 s | 20.4 s | 0.32 s |
+
+**+9.1%**, with 3% and 6% spread inside each setting and no overlap between them:
+every run of one is slower than every run of the other. So honest verification on
+a share costs about a tenth of the transfer, not the third or more that the
+read-back's own slowdown would suggest. That is the price of the hint being on,
+and it is paid for every network destination now.
+
+On SMB it costs considerably more, and for a reason the probe explains. Against
+an `smbfs` mount of the same server, 16 files per mode:
+
+| Read-back mode | Resident | From the server | Read rate |
+| --- | --- | --- | --- |
+| What shipped before | 100% | 0%, all 16 files | 938 MB/s |
+| The same without the date write | 100% | 0%, all 16 files | 1053 MB/s |
+| `F_NOCACHE` on the read handle | 100% | — | 50 MB/s |
+| `F_FLUSH_DATA` before the read | 100% | 0%, all 16 files | 1019 MB/s |
+| `msync(MS_INVALIDATE)` before the read | 0% | 100%, all 16 files | 70 MB/s |
+| `F_NOCACHE` on the *write* handle | 0% | 100%, all 16 files | 74 MB/s |
+
+SMB was worse than NFS, not better: every byte of every file came from memory,
+rather than the unpredictable fraction NFS gave. So the baseline was fast because
+verification was not really happening, and making it honest costs the whole
+read-back:
+
+| SMB destination, 64 x 6 MiB, four rounds | Runs | Median | Per file |
+| --- | --- | --- | --- |
+| Hint on local destinations only | 16.1, 16.0, 16.0, 16.2 s | 16.1 s | 0.25 s |
+| Hint on the network destination too | 21.0, 21.1, 22.2, 21.1 s | 21.1 s | 0.33 s |
+
+**+31.6%**, with 1% and 6% spread and no overlap between the sets. The share where
+the read-back proved least is the one where fixing it costs most, which is an
+argument for the hint rather than against it: the alternative is to skip the fix
+exactly where the gap was total.
+
+`smbfs` exposes no per-operation client counters, so those rows are judged by
+mincore residency and read rate. On NFS, where `nfsstat -c` does give the server's
+view, residency agreed with the RPC count file for file in every mode, which is
+what makes it usable on its own here.
+
+Two mounts of one server are not every share. `fcntl` is advisory and its result
+is unchecked, so a client that ignores the hint behaves exactly as it did before.
+Note also that `F_NOCACHE` on the *read* handle does force a real read on SMB
+while doing nothing on NFS — the claim that it is no bypass is specific to NFS,
+not general.
+
+An earlier pair of one-shot runs gave 17.2 s and 32.4 s for the same
+configuration and looked like noise too large to measure against. Nothing in the
+eight alternating runs above reproduced it; it was load from elsewhere on the
+share. One-shot comparisons on a network destination are not worth making.
+
+See [network-destinations.md](network-destinations.md) for what a verified copy on
+a share can and cannot prove, and #108.
 
 ## Verification alongside the copy
 
@@ -346,6 +471,63 @@ CARDVAULT_BENCH_SOURCE=/Volumes/CARD CARDVAULT_BENCH_PRIMARY=/path/on/primary CA
 successive configurations also read unread photos. A destination folder must not
 be under `/private`: the containment check resolves that prefix differently on its
 two sides and refuses every copy.
+
+## Hashing the next file during the write
+
+Per file, the copy used to run strictly in turn: hash the file from the card,
+then write it to every destination and flush, then set its dates, and only then
+start hashing the next file. The card is the slowest device in the chain, and it
+sat idle for every write, flush and date update. The rows above show it: copying
+to the external SSD alone reached roughly half of what the reader delivers raw.
+
+Now the hash of file N+1 starts, on its own `LocalFileSystem` peer, as soon as
+file N's hash is in hand, and runs while file N is checked for conflicts,
+written, flushed and dated. It is the same read as before — the independent
+pass that produces the source digest — only earlier. File N's copy normally
+reads its source from the pages its own hash just brought into memory, so the
+card usually serves only the next file's hash, and at most one extra photo is
+held in memory. Under memory pressure those pages can be evicted first, and then
+file N's copy reads the card alongside that hash: slower, never wrong, since the
+copy is still checked against file N's recorded digest.
+
+A failure of that hash is held until file N+1's turn, so the transfer stops
+where it always did: after file N has finished. A transfer that stops for any
+other reason waits for the prefetched hash to end before it returns, so no read
+of the card is still running once the transfer says it has stopped
+(`FaultInjectionTests/nextHashOverlapsCopy`, `cancellationWaitsForPrefetch`).
+
+Because the next file's hash and this file's copy now read the card at the same
+time, the order of two reads is no longer fixed. Fault tests that place a card
+disconnection therefore name the files that fail (`FaultFixture.cardGone(after:)`)
+rather than counting reads.
+
+`ProgressBenchmark/measureRealHardware` with `CARDVAULT_BENCH_COMPARE=prefetch`,
+same M3 Pro, Debug build, card and reader as above, overlapped verification in
+both shapes, 0.9 GB unread slices, three rounds per configuration, every run
+verified:
+
+| Destinations | Without prefetch | With prefetch | Faster |
+| --- | --- | --- | --- |
+| External SSD alone | 5.4–5.6 s (163–167 MB/s) | 3.8–4.1 s (222–236 MB/s) | 27% |
+| Internal + external SSD | 5.7–5.8 s (160 MB/s) | 4.1–4.4 s (209–226 MB/s) | 25% |
+| Internal SSD alone | 4.5–4.6 s (198–206 MB/s) | 3.8–4.0 s (230–235 MB/s) | 14% |
+
+With the prefetch every configuration copies at about the reader's raw rate, so
+the card, not the coordinator, is the limit again. Not yet measured: a network
+destination, where the write side is slower and the card's idle share larger.
+
+```bash
+CARDVAULT_BENCH_COMPARE=prefetch CARDVAULT_BENCH_SOURCE=/Volumes/CARD CARDVAULT_BENCH_PRIMARY=/path/on/primary \
+  CARDVAULT_BENCH_SLICE_BYTES=900000000 CARDVAULT_BENCH_ROUNDS=3 \
+  swift test --disable-sandbox -Xswiftc -DCARDVAULT_BENCHMARK --filter ProgressBenchmark/measureRealHardware
+```
+
+The copy phase's closing snapshot is now published right after the last file's
+copy, before that file's read-back starts. It used to be published after the
+last read-back had been waited for, so with the right timing a verification
+snapshot reported its phase complete before the copy's did — reproducible on
+the earlier code by turning throttling off, which
+`ProgressTests/overlappedPhasesStayIndependent` now does.
 
 ## What did not change
 
