@@ -57,8 +57,10 @@ Both values are estimates and are labelled as such in the UI ("Estimated ·
 | `destinationConcurrency` | 1 | Sequential by default. See below. |
 | `networkManifestBatchFiles` | 16 | A network destination's record is saved once per this many files. See "Work per file in the copy phase". |
 | `networkManifestBatchBytes` | 512 MiB | Caps a batch of large video files, so a crash mid-batch costs at most this much re-copying. |
+| `localManifestBatchFiles` | 64 | A local destination's record is saved once per this many files. See "Local destinations". |
+| `localManifestBatchBytes` | 512 MiB | The same cap for local destinations: at SSD speeds, a few seconds of re-copying after a crash. |
 
-All seven live in `TransferTuning`, are injected into `TransferCoordinator`, and
+All nine live in `TransferTuning`, are injected into `TransferCoordinator`, and
 are internal tuning values rather than user-facing settings.
 
 ### Why the byte-count trigger was removed
@@ -138,22 +140,41 @@ Per file, with two destinations:
 | | Before | After |
 | --- | --- | --- |
 | Reads of the source | 3 | 2 |
-| Manifest saves, copy phase | 8 | 2, plus 1 per batch on the network record |
-| Manifest saves, verification | 4 | 1, plus 1 per batch on the network record |
+| Manifest saves, copy phase | 8 | 1 per batch on each record |
+| Manifest saves, verification | 4 | 1 per batch on each record |
 | Files written per manifest save | 3 (temp, `.atomic` temp, `.previous` copy) | 1 (`.previous` is a hard link) |
 
 Before any byte of a file is written, every copy about to start is recorded as
 `copying`, so recovery's rule — only a file the manifest records as in progress
-may be removed and retried — holds for every destination at once. A local
-destination's record is saved per file. A network destination's record is saved
-once per batch (16 files or 512 MiB): before a batch's first copy it marks every
+may be removed and retried — holds for every destination at once. Each
+destination's record is saved once per batch (64 files or 512 MiB locally, 16
+files or 512 MiB on a network mount): before a batch's first copy it marks every
 file of the batch as `copying`, and the results ride along with the next batch
 or the phase's closing save. A record that is behind only claims less than is
 true, and recovery resumes from the furthest-along one, so a crash mid-batch
 costs re-copying that batch, never a claim made without a read. The contract is
 in `manifest-schema-v1.md`. `FaultInjectionTests` pins the counts
-(`sourceReadsPerFile`, `manifestSavesPerFile`, `networkManifestSavesPerBatch`)
-and the ordering (`networkRecordLeadsEveryCopy`, `terminationMidNetworkBatch`).
+(`sourceReadsPerFile`, `manifestSavesPerBatch`, `networkManifestSavesPerBatch`)
+and the ordering (`localRecordLeadsEveryCopy`, `networkRecordLeadsEveryCopy`,
+`terminationMidLocalBatch`, `terminationMidNetworkBatch`).
+
+### Local destinations
+
+Local records were saved per file until a real transfer showed what that cost.
+A save encodes the whole manifest, and the manifest lists every file of the
+transfer, so its price grows with the card, not with the file being recorded.
+On a 128 GB card of 3,472 files (CR3 plus JPG) copied to a SanDisk Extreme SSD
+at 10 Gb/s through a 5 Gb/s reader, the manifest was 1.7 MB and each save took
+about 34 ms. Twice per file, that was as long as copying an average 15 MB file
+from a card that reads at 225 MB/s. A 5-second `sample` of the running app put
+51% of the copy task's time in `ManifestStore.save` (JSON encoding nearly all of
+it), 31% in reading and hashing the card, and 18% in writing and flushing the
+copy. The card delivered 108 MB/s against 225 MB/s raw, and the SSD wrote about
+20 MB/s more than the card read, all of it manifest.
+
+On that card a batch is about 34 files, capped by its 512 MiB, so the manifest
+is saved about once every two seconds of copying instead of about fourteen
+times a second.
 
 ### Measured against a network backup
 
@@ -223,4 +244,4 @@ from `TransferOutcome`. Checksums, flush and close ordering, the
 existing-conflict rules, and whole-file resume are untouched: verification still
 computes one SHA-256 per destination copy and compares it to the source digest,
 and manifest updates are still applied in destination order even when the
-hashing that produced them ran concurrently; they are persisted once per file.
+hashing that produced them ran concurrently; they are persisted once per batch.

@@ -86,11 +86,11 @@ public actor TransferCoordinator {
     /// possible to reread exactly those.
     private var readBackThisRun: Set<ReadBack> = []
 
-    /// Per network destination, the last file its durable record already
-    /// covers: as in progress before copying, or as allowed to wait for the next
-    /// save after verifying. Every full save clears it, because a full save
-    /// writes the in-memory record, which marks nothing ahead.
-    private var networkRecordCovers: [UUID: Int] = [:]
+    /// Per destination, the last file its durable record already covers: as in
+    /// progress before copying, or as allowed to wait for the next save after
+    /// verifying. Every full save clears it, because a full save writes the
+    /// in-memory record, which marks nothing ahead.
+    private var recordCovers: [UUID: Int] = [:]
 
     /// Precise counters live here, on the coordinator. Only throttled snapshots
     /// ever reach the progress handler, so a fast drive cannot flood the caller.
@@ -129,8 +129,8 @@ public actor TransferCoordinator {
                      began: Date, progress: ProgressHandler?) async throws -> TransferOutcome {
         progressHandler = progress
         readBackThisRun = []
-        networkRecordCovers = [:]
-        defer { progressHandler = nil; aggregator = nil; readBackThisRun = []; networkRecordCovers = [:] }
+        recordCovers = [:]
+        defer { progressHandler = nil; aggregator = nil; readBackThisRun = []; recordCovers = [:] }
         manifest.state = .copying
         try await persist(manifest, locations: locations)
 
@@ -219,7 +219,7 @@ public actor TransferCoordinator {
     }
 
     private func persist(_ manifest: TransferManifest, locations: [Location]) async throws {
-        networkRecordCovers = [:]
+        recordCovers = [:]
         for location in locations { try await manifestStore.save(manifest, to: location.manifestURL) }
     }
 
@@ -231,13 +231,15 @@ public actor TransferCoordinator {
         case afterVerification
     }
 
-    /// The per-file save. A local destination takes every update. A network
-    /// destination is written once per batch, because each save there is a run
-    /// of synchronous round trips to the server: before a batch's first copy,
-    /// its record marks every file of the batch that is about to be copied as
-    /// in progress, so recovery's rule — only a file recorded in progress may
-    /// be removed and retried — holds for each of them; the results follow
-    /// with the next batch, or with the phase's closing save.
+    /// The per-file save, written once per batch of files. Every save encodes
+    /// the whole record, which lists every file of the transfer; on a network
+    /// mount it is also a run of synchronous round trips to the server. Before a
+    /// batch's first copy, the record marks every file of the batch that is
+    /// about to be copied as in progress, so recovery's rule — only a file
+    /// recorded in progress may be removed and retried — holds for each of
+    /// them; the results follow with the next batch, or with the phase's
+    /// closing save. A network batch is smaller than a local one because a
+    /// save there costs more per file it covers, not less.
     ///
     /// A record that is behind only ever claims less than is true: a finished
     /// copy still marked in progress is copied again, an unrecorded
@@ -246,27 +248,25 @@ public actor TransferCoordinator {
     private func checkpoint(_ manifest: TransferManifest, fileIndex: Int, locations: [Location],
                             _ moment: Checkpoint) async throws {
         for location in locations {
-            guard !location.destination.volume.isLocal else {
-                try await manifestStore.save(manifest, to: location.manifestURL)
-                continue
-            }
             let id = location.destination.id
-            if let covered = networkRecordCovers[id], fileIndex <= covered { continue }
-            let end = batchEnd(from: fileIndex, in: manifest)
+            if let covered = recordCovers[id], fileIndex <= covered { continue }
+            let end = batchEnd(from: fileIndex, in: manifest, isLocal: location.destination.volume.isLocal)
             var record = manifest
             if moment == .beforeCopy {
                 await markInProgress(&record, after: fileIndex, through: end, location: location)
             }
             try await manifestStore.save(record, to: location.manifestURL)
-            if moment != .afterCopy { networkRecordCovers[id] = end }
+            if moment != .afterCopy { recordCovers[id] = end }
         }
     }
 
-    private func batchEnd(from start: Int, in manifest: TransferManifest) -> Int {
+    private func batchEnd(from start: Int, in manifest: TransferManifest, isLocal: Bool) -> Int {
+        let maxFiles = isLocal ? tuning.localManifestBatchFiles : tuning.networkManifestBatchFiles
+        let maxBytes = isLocal ? tuning.localManifestBatchBytes : tuning.networkManifestBatchBytes
         var end = start
         var bytes = manifest.files[start].byteCount
-        while end + 1 < manifest.files.count, end - start + 1 < tuning.networkManifestBatchFiles,
-              bytes + manifest.files[end + 1].byteCount <= tuning.networkManifestBatchBytes {
+        while end + 1 < manifest.files.count, end - start + 1 < maxFiles,
+              bytes + manifest.files[end + 1].byteCount <= maxBytes {
             end += 1
             bytes += manifest.files[end].byteCount
         }

@@ -29,6 +29,14 @@ public struct TransferTuning: Sendable, Equatable {
     /// Most bytes a network destination's manifest may fall behind by, so a
     /// batch of large video files stays as small as one of them.
     public var networkManifestBatchBytes: Int64
+    /// Most files a local destination's manifest may fall behind by. A save
+    /// re-encodes the whole record, which lists every file of the transfer, so
+    /// saving it per file on a card of thousands of photos cost as much time as
+    /// copying them. Same guarantee as the network batch: a crash costs
+    /// re-copying or re-reading the batch, never a claim made without a read.
+    public var localManifestBatchFiles: Int
+    /// Most bytes a local destination's manifest may fall behind by.
+    public var localManifestBatchBytes: Int64
 
     public init(progressInterval: TimeInterval = 0.2,
                 rateWindow: TimeInterval = 5,
@@ -36,7 +44,9 @@ public struct TransferTuning: Sendable, Equatable {
                 chunkBytes: Int = 1_048_576,
                 destinationConcurrency: Int = 1,
                 networkManifestBatchFiles: Int = 16,
-                networkManifestBatchBytes: Int64 = 512 * 1_048_576) {
+                networkManifestBatchBytes: Int64 = 512 * 1_048_576,
+                localManifestBatchFiles: Int = 64,
+                localManifestBatchBytes: Int64 = 512 * 1_048_576) {
         self.progressInterval = progressInterval
         self.rateWindow = rateWindow
         self.rateSampleInterval = rateSampleInterval
@@ -44,6 +54,8 @@ public struct TransferTuning: Sendable, Equatable {
         self.destinationConcurrency = max(1, destinationConcurrency)
         self.networkManifestBatchFiles = max(1, networkManifestBatchFiles)
         self.networkManifestBatchBytes = max(1, networkManifestBatchBytes)
+        self.localManifestBatchFiles = max(1, localManifestBatchFiles)
+        self.localManifestBatchBytes = max(1, localManifestBatchBytes)
     }
 
     public static let `default` = TransferTuning()

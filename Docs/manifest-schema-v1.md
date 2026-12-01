@@ -103,13 +103,16 @@ the manifest's name never goes missing. The preceding valid manifest is retained
 file where the format supports one, and a copy where it does not (FAT-family). The rename never
 writes into the replaced file, so the link keeps the previous update intact.
 
-Every destination holds the same document, but not always the same revision of it. A local
-destination's record is saved after every file. A network destination's record is saved once per
-batch of files (`TransferTuning.networkManifestBatchFiles` and `networkManifestBatchBytes`), because
-each save there is a run of synchronous round trips to the server. Before a batch's first copy, the
-network record marks every file of the batch about to be copied as `copying`, so no byte reaches a
-network destination before its record names that file in progress. Only files still `pending`, at
-paths where nothing exists yet, are marked ahead. A network record that is behind therefore only
+Every destination holds the same document, but not always the same revision of it. Each
+destination's record is saved once per batch of files, because every save encodes the whole
+document, which lists every file of the transfer: a local destination's batch is
+`TransferTuning.localManifestBatchFiles` and `localManifestBatchBytes`, and a network destination's
+is the smaller `networkManifestBatchFiles` and `networkManifestBatchBytes`, because each save there
+is also a run of synchronous round trips to the server. Before a batch's first copy, the record
+marks every file of the batch about to be copied as `copying`, so no byte reaches a destination
+before its record names that file in progress. Only files still `pending`, at paths where nothing
+exists yet, are marked ahead. The last batch's results reach the record with the phase's closing
+save. A record that is behind therefore only
 ever claims less than is true: a finished copy still marked `copying` is copied again, and an
 unrecorded verification is read again. Recovery resumes from the destination whose record shows the
 most progress, and `copying` counts for none.
