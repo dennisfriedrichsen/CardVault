@@ -154,6 +154,12 @@ private func readNoCache(_ url: URL) throws {
     while read(fd, &buffer, buffer.count) > 0 {}
 }
 
+/// Right-aligns a column without pushing a String through `%s`, which the type
+/// checker struggles with once several are interpolated in one expression.
+private func pad(_ text: String, _ width: Int) -> String {
+    text.count >= width ? text : String(repeating: " ", count: width - text.count) + text
+}
+
 private func mean(_ values: [Double]) -> Double { values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count) }
 private func mb(_ bytes: Int64) -> Int64 { bytes / 1_000_000 }
 private func fmt(_ value: Double) -> String { String(format: "%.1f", value) }
@@ -372,8 +378,18 @@ struct NetworkVerificationCacheProbe {
         // `copyExclusive` sets F_NOCACHE and the local arm already covers it.
         try #require(!facts.isLocal, "this arm needs a network mount; \(destParent.path) is local")
 
-        let drift = try driftSample()
-        print("probe: idle RPC drift over 2 s: Read +\(drift.read) Getattr +\(drift.getattr)")
+        // `nfsstat -c` is the only per-operation client counter macOS exposes, so
+        // the server's own view is available on NFS and nowhere else. On SMB the
+        // evidence is residency and read rate, which on NFS agreed with the RPC
+        // count file for file, in every mode, which is what makes them usable here.
+        let serverCounts = facts.fileSystem == "nfs"
+        if serverCounts {
+            let drift = try driftSample()
+            print("probe: idle RPC drift over 2 s: Read +\(drift.read) Getattr +\(drift.getattr)")
+        } else {
+            print("probe: \(facts.fileSystem) exposes no per-operation counters; "
+                  + "judging by mincore residency and read rate instead")
+        }
 
         let sourceRoot = FileManager.default.temporaryDirectory
             .appending(path: "cardvault-netprobe-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -386,14 +402,18 @@ struct NetworkVerificationCacheProbe {
             try? FileManager.default.removeItem(at: dest)
         }
 
-        let fs = LocalFileSystem()
+        // Pinned off, not inherited: the modes below exist to compare the cached
+        // read-back against one that reaches the server, so the baseline has to
+        // stay the pre-#108 behaviour whatever the default becomes. Taking the
+        // default here silently turned every baseline mode into the fix.
+        let fs = LocalFileSystem(keepNetworkCopiesOutOfCache: false)
         let creationSupported = await fs.supportsCreationDates(in: dest)
         print("probe: destination stores creation dates: \(creationSupported)")
         // Dates far from now, so a read-back cannot agree by coincidence.
         let taken = Date(timeIntervalSince1970: 1_500_000_000)
 
-        var rows: [(mode: ReadMode, index: Int, resident: Double, reads: Int,
-                    serverFraction: Double, mbps: Double, copyMBps: Double)] = []
+        var rows: [(mode: ReadMode, index: Int, resident: Double, reads: Int?,
+                    serverFraction: Double?, mbps: Double, copyMBps: Double)] = []
         for mode in ReadMode.allCases {
             for index in 0..<perMode {
                 let source = sourceRoot.appending(path: "\(mode.rawValue.replacing(" ", with: "-"))-\(index).CR3")
@@ -433,9 +453,11 @@ struct NetworkVerificationCacheProbe {
                 let after = try counters()
 
                 // READ RPCs at the mount's rsize are what the server actually served.
-                let reads = after.read - before.read
-                let serverBytes = Double(reads) * Double(facts.readSize ?? 32768)
-                rows.append((mode, index, resident, reads, serverBytes / Double(fileBytes),
+                let reads = serverCounts ? after.read - before.read : nil
+                let serverFraction = reads.map {
+                    Double($0) * Double(facts.readSize ?? 32768) / Double(fileBytes)
+                }
+                rows.append((mode, index, resident, reads, serverFraction,
                              Double(fileBytes) / 1e6 / seconds, copyMBps))
                 try? FileManager.default.removeItem(at: source)
             }
@@ -444,28 +466,27 @@ struct NetworkVerificationCacheProbe {
         print("\nprobe: read-back of a \(mb(fileBytes)) MB copy, \(perMode) files per mode")
         print("probe:   mode                        file  mincore  READ RPCs  from server   read MB/s")
         for row in rows {
-            print("probe:   \(String(format: "%-26s", (row.mode.rawValue as NSString).utf8String!))  "
-                  + "\(String(format: "%4d", row.index))  "
-                  + "\(String(format: "%7s", (pct(row.resident) as NSString).utf8String!))  "
-                  + "\(String(format: "%9d", row.reads))  "
-                  + "\(String(format: "%11s", (pct(row.serverFraction) as NSString).utf8String!))  "
-                  + "\(String(format: "%10s", (fmt(row.mbps) as NSString).utf8String!))")
+            let reads: String = row.reads.map { String($0) } ?? "n/a"
+            let server: String = row.serverFraction.map { pct($0) } ?? "n/a"
+            print("probe:   \(pad(row.mode.rawValue, 26))  \(pad(String(row.index), 4))  "
+                  + "\(pad(pct(row.resident), 7))  \(pad(reads, 9))  \(pad(server, 11))  "
+                  + "\(pad(fmt(row.mbps), 10))")
         }
         print("\nprobe: summary")
         print("probe:   mode                        mincore  from server  copy MB/s  read MB/s  whole by srv/cache")
         for mode in ReadMode.allCases {
             let slice = rows.filter { $0.mode == mode }
             guard !slice.isEmpty else { continue }
-            let whole = slice.count { $0.serverFraction >= 0.95 }
-            let none = slice.count { $0.serverFraction <= 0.05 }
+            // Falls back to residency where the counters do not exist. The two
+            // agreed exactly on NFS, which is the warrant for substituting one.
+            let fromServer = slice.map { $0.serverFraction ?? (1 - $0.resident) }
+            let whole = fromServer.count { $0 >= 0.95 }
+            let none = fromServer.count { $0 <= 0.05 }
             let reads = slice.map(\.mbps).sorted()
             let copies = slice.map(\.copyMBps).sorted()
-            print("probe:   \(String(format: "%-26s", (mode.rawValue as NSString).utf8String!))  "
-                  + "\(String(format: "%7s", (pct(mean(slice.map(\.resident))) as NSString).utf8String!))  "
-                  + "\(String(format: "%11s", (pct(mean(slice.map(\.serverFraction))) as NSString).utf8String!))  "
-                  + "\(String(format: "%9s", (fmt(copies[copies.count / 2]) as NSString).utf8String!))  "
-                  + "\(String(format: "%9s", (fmt(reads[reads.count / 2]) as NSString).utf8String!))  "
-                  + "\(String(format: "%6s", ("\(whole)/\(none)" as NSString).utf8String!))")
+            print("probe:   \(pad(mode.rawValue, 26))  \(pad(pct(mean(slice.map(\.resident))), 7))  "
+                  + "\(pad(pct(mean(fromServer)), 11))  \(pad(fmt(copies[copies.count / 2]), 9))  "
+                  + "\(pad(fmt(reads[reads.count / 2]), 9))  \(pad("\(whole)/\(none)", 6))")
         }
         print("probe: a mode whose \"from server\" is below 100% verified part of the file from memory.")
     }

@@ -289,9 +289,43 @@ a share costs about a tenth of the transfer, not the third or more that the
 read-back's own slowdown would suggest. That is the price of the hint being on,
 and it is paid for every network destination now.
 
-Only NFS has been measured. On a share whose client ignores the hint, the result
-is the behaviour that shipped before — `fcntl` is advisory and its result is not
-checked — so a mount where it does nothing is no worse off than it was.
+On SMB it costs considerably more, and for a reason the probe explains. Against
+an `smbfs` mount of the same server, 16 files per mode:
+
+| Read-back mode | Resident | From the server | Read rate |
+| --- | --- | --- | --- |
+| What shipped before | 100% | 0%, all 16 files | 938 MB/s |
+| The same without the date write | 100% | 0%, all 16 files | 1053 MB/s |
+| `F_NOCACHE` on the read handle | 100% | — | 50 MB/s |
+| `F_FLUSH_DATA` before the read | 100% | 0%, all 16 files | 1019 MB/s |
+| `msync(MS_INVALIDATE)` before the read | 0% | 100%, all 16 files | 70 MB/s |
+| `F_NOCACHE` on the *write* handle | 0% | 100%, all 16 files | 74 MB/s |
+
+SMB was worse than NFS, not better: every byte of every file came from memory,
+rather than the unpredictable fraction NFS gave. So the baseline was fast because
+verification was not really happening, and making it honest costs the whole
+read-back:
+
+| SMB destination, 64 x 6 MiB, four rounds | Runs | Median | Per file |
+| --- | --- | --- | --- |
+| Hint on local destinations only | 16.1, 16.0, 16.0, 16.2 s | 16.1 s | 0.25 s |
+| Hint on the network destination too | 21.0, 21.1, 22.2, 21.1 s | 21.1 s | 0.33 s |
+
+**+31.6%**, with 1% and 6% spread and no overlap between the sets. The share where
+the read-back proved least is the one where fixing it costs most, which is an
+argument for the hint rather than against it: the alternative is to skip the fix
+exactly where the gap was total.
+
+`smbfs` exposes no per-operation client counters, so those rows are judged by
+mincore residency and read rate. On NFS, where `nfsstat -c` does give the server's
+view, residency agreed with the RPC count file for file in every mode, which is
+what makes it usable on its own here.
+
+Two mounts of one server are not every share. `fcntl` is advisory and its result
+is unchecked, so a client that ignores the hint behaves exactly as it did before.
+Note also that `F_NOCACHE` on the *read* handle does force a real read on SMB
+while doing nothing on NFS — the claim that it is no bypass is specific to NFS,
+not general.
 
 An earlier pair of one-shot runs gave 17.2 s and 32.4 s for the same
 configuration and looked like noise too large to measure against. Nothing in the

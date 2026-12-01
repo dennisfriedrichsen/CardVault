@@ -171,10 +171,12 @@ as a match.
 
 `copyExclusive` now sets `F_NOCACHE` on a network destination too, so nothing is
 left resident for the read-back to hit and every byte comes back from the server.
-It costs nothing on the copy and about 9% on the transfer
-([progress-performance.md](progress-performance.md)). Only NFS has been measured;
-the hint is advisory, so a share whose client ignores it is no worse off than
-before.
+It costs about 9% on an NFS transfer and about 32% on an SMB
+one ([progress-performance.md](progress-performance.md)). SMB is the more
+expensive because it was the more thoroughly wrong: there the read-back came
+entirely from memory for every file, so the old speed was the speed of not
+verifying. The hint is advisory, so a share whose client ignores it behaves as it
+did before.
 
 A limit remains even now that the read reaches the server. The server
 has its own cache, and a ZFS export will answer a read of a file it just wrote
