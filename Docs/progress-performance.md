@@ -209,6 +209,33 @@ within run-to-run noise (dual-destination: 1.5–3.9 s before, 1.9–3.1 s after
 Both destinations of that benchmark sit on the same fast flash, which is the case
 this change helps least; the network table above is where it shows.
 
+## Both dates in one request
+
+`FileManager.setAttributes` takes one date per call and issues one request per
+call, so carrying a source's creation and modification dates onto a copy cost
+two round trips on a share. `LocalFileSystem.applyTimestamps` writes both in a
+single `setattrlist(2)` where both are wanted, and falls back to the per-date
+calls when the combined write is refused — `TimestampOutcome` records a
+shortfall per date, and a combined refusal does not say which date caused it.
+
+Measured against an SMB share on the same NAS (`smbfs`, same Wi-Fi link), 40
+files per arm, three alternating rounds, each arm including the read-back that
+confirms the dates afterwards:
+
+| Date write | Per file |
+| --- | --- |
+| Two `setAttributes` calls | 18.9–20.0 ms |
+| One `setattrlist` | 14.2–14.8 ms |
+
+About 5 ms per file, and it retires an ordering hazard as well: the per-date
+path writes the creation date first because a file system that touches the
+modification time while setting a birth time would otherwise undo the date that
+matters, and one operation cannot do that to itself.
+
+NFS is unaffected, which the same measurement confirms: the export stores no
+birth time, `supportsCreationDates` establishes that once per destination, and
+only the modification date is ever written there — one request already.
+
 ## Verification reads the device, not the cache
 
 A copy's pages stay in the unified buffer cache after it is written. If
