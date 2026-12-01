@@ -118,10 +118,11 @@ struct FaultInjectionTests {
     func sourceDisconnectsWhileCopying() async throws {
         try await withFaultFixture { fixture in
             let before = try await fixture.sourceSnapshot()
-            // The whole card goes away, so every later read of it fails too.
-            let injector = FaultInjector(rules: [
-                .init(.read, pathContains: "/CARD/", after: 2, effect: .fail(.disconnected), repeats: true)
-            ])
+            // The card goes away once the first file is read, so every later file
+            // fails. Placed by file rather than by a count of reads: the next
+            // file's hash runs alongside this file's copy, so the order of two
+            // reads is not fixed.
+            let injector = FaultInjector(rules: fixture.cardGone(after: "first.CR3"))
 
             await #expect(throws: (any Error).self) {
                 try await fixture.coordinator(injector: injector).execute(plan: fixture.plan)
@@ -131,6 +132,9 @@ struct FaultInjectionTests {
             #expect(manifest.state == .interrupted)
             #expect(manifest.errors.contains { $0.contains("disconnected") })
             #expect(fixture.noFileIsVerified(manifest))
+            // The next file's hash failed while this one copied; this copy still
+            // finished before the failure stopped the transfer.
+            #expect(fixture.result(manifest, "first.CR3").copyState == .copied)
             #expect(try await fixture.recoveryScan().transfers.count == 1)
             try await fixture.expectSourceUnchanged(before)
         }
@@ -140,11 +144,9 @@ struct FaultInjectionTests {
     func sourceDisconnectsAfterOverlappedReadBack() async throws {
         try await withFaultFixture { fixture in
             let before = try await fixture.sourceSnapshot()
-            // Two reads per file: the first two files copy, and the first one's
-            // read-back has finished, before the third file's hash fails.
-            let injector = FaultInjector(rules: [
-                .init(.read, pathContains: "/CARD/", after: 4, effect: .fail(.disconnected), repeats: true)
-            ])
+            // The first two files copy, and the first one's read-back has
+            // finished, before the third file's hash fails.
+            let injector = FaultInjector(rules: fixture.cardGone(after: "second.CR3"))
 
             await #expect(throws: (any Error).self) {
                 try await fixture.coordinator(injector: injector).execute(plan: fixture.plan)
@@ -313,9 +315,7 @@ struct FaultInjectionTests {
 
             // With no resolved source the transfer is still offered, still
             // inspectable, and simply cannot be resumed yet.
-            let injector = FaultInjector(rules: [
-                .init(.read, pathContains: "/CARD/", after: 2, effect: .fail(.disconnected), repeats: true)
-            ])
+            let injector = FaultInjector(rules: fixture.cardGone(after: "first.CR3"))
             _ = try? await fixture.coordinator(injector: injector).execute(plan: fixture.plan)
             let scan = try await fixture.recoveryScan()
             let transfer = try #require(scan.transfers.first)
@@ -732,6 +732,82 @@ struct FaultInjectionTests {
         }
     }
 
+    @Test("The next file is hashed on the card while this one is written")
+    func nextHashOverlapsCopy() async throws {
+        try await withFaultFixture { fixture in
+            let nextHashStarted = Flag()
+            let overlapped = Flag()
+            let injector = FaultInjector(rules: [
+                .init(.read, pathContains: "/CARD/DCIM/second.CR3",
+                      effect: .interpose { await nextHashStarted.set() }, repeats: true),
+                // The first file's write waits for the second file's hash to
+                // begin. Without the prefetch that hash only starts after this
+                // write returns, so the wait runs out instead.
+                .init(.write, pathContains: "Originals/DCIM/first.CR3", effect: .interpose {
+                    if await nextHashStarted.wait(upTo: .seconds(5)) { await overlapped.set() }
+                }),
+            ])
+
+            let outcome = try await fixture.coordinator(injector: injector).execute(plan: fixture.plan)
+
+            #expect(outcome.state == .verified)
+            #expect(await overlapped.isSet)
+        }
+    }
+
+    @Test("A stopped transfer returns only once the next file's hash has stopped reading the card")
+    func cancellationWaitsForPrefetch() async throws {
+        try await withFaultFixture { fixture in
+            let before = try await fixture.sourceSnapshot()
+            let prefetching = Rendezvous()
+            let copying = Rendezvous()
+            let prefetchEnded = Flag()
+            let injector = FaultInjector(rules: [
+                .init(.read, pathContains: "/CARD/DCIM/second.CR3", effect: .interpose {
+                    await prefetching.arriveAndWait()
+                    // Long enough that a coordinator which only cancelled the
+                    // hash, rather than waiting for it, returns first. Detached,
+                    // because that cancellation would otherwise cut it short.
+                    await Task.detached { try? await Task.sleep(for: .milliseconds(200)) }.value
+                    await prefetchEnded.set()
+                }),
+                // Holds the copy loop inside the first file, so the stop comes
+                // from the copy and not from waiting on the prefetched hash.
+                .init(.write, pathContains: "Originals/DCIM/first.CR3",
+                      effect: .interpose { await copying.arriveAndWait() }),
+            ])
+            let coordinator = fixture.coordinator(injector: injector)
+
+            let task = Task { try await coordinator.execute(plan: fixture.plan) }
+            await prefetching.waitForArrival()
+            await copying.waitForArrival()
+            task.cancel()
+            await copying.release()
+            await prefetching.release()
+
+            await #expect(throws: CancellationError.self) { try await task.value }
+            #expect(await prefetchEnded.isSet)
+            #expect(try await fixture.manifest().state == .cancelled)
+            try await fixture.expectSourceUnchanged(before)
+        }
+    }
+
+    @Test("Without the prefetch, the card is still read twice per file")
+    func sourceReadsPerFileWithoutPrefetch() async throws {
+        try await withFaultFixture(destinationCount: 2) { fixture in
+            let reads = Tally()
+            let injector = FaultInjector(rules: [
+                .init(.read, pathContains: "/CARD/", effect: .interpose { await reads.add() }, repeats: true)
+            ])
+
+            let outcome = try await fixture.coordinator(injector: injector, prefetchSourceHash: false)
+                .execute(plan: fixture.plan)
+
+            #expect(outcome.state == .verified)
+            #expect(await reads.count == 2 * fixture.fileNames.count)
+        }
+    }
+
     @Test("Manifest updates are per batch of files, not per file and destination")
     func manifestSavesPerBatch() async throws {
         try await withFaultFixture(destinationCount: 2) { fixture in
@@ -997,6 +1073,19 @@ private actor StateLog {
     func record(_ name: String, _ state: CopyState?) { states[name] = state }
 }
 
+private actor Flag {
+    private(set) var isSet = false
+    func set() { isSet = true }
+
+    /// Polls rather than suspends, so a flag that is never set ends the wait
+    /// instead of hanging the test.
+    func wait(upTo limit: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while !isSet, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        return isSet
+    }
+}
+
 private actor Tally {
     private(set) var count = 0
     func add() { count += 1 }
@@ -1094,6 +1183,7 @@ private struct FaultFixture {
                      networkManifestBatchFiles: Int = 16,
                      localManifestBatchFiles: Int = 1,
                      overlapVerification: Bool = true,
+                     prefetchSourceHash: Bool = true,
                      now: (@Sendable () -> Date)? = nil) -> TransferCoordinator {
         // A small chunk keeps every fault landing mid-file while the fixture
         // stays small enough to run in a temporary directory. A local batch of
@@ -1103,9 +1193,20 @@ private struct FaultFixture {
                             manifestStore: manifestStore,
                             tuning: TransferTuning(chunkBytes: 16_384,
                                                    overlapVerification: overlapVerification,
+                                                   prefetchSourceHash: prefetchSourceHash,
                                                    networkManifestBatchFiles: networkManifestBatchFiles,
                                                    localManifestBatchFiles: localManifestBatchFiles),
                             now: now ?? { Date() })
+    }
+
+    /// The card disconnecting once `name` has been read: every read of each
+    /// later file fails. Named by file, because which of two concurrent reads
+    /// comes first is not fixed.
+    func cardGone(after name: String) -> [FaultInjector.Rule] {
+        guard let index = fileNames.firstIndex(of: name) else { return [] }
+        return fileNames[(index + 1)...].map {
+            .init(.read, pathContains: "/CARD/DCIM/\($0)", effect: .fail(.disconnected), repeats: true)
+        }
     }
 
     // MARK: Locations
