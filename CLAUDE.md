@@ -86,9 +86,11 @@ Load-bearing pieces and why they exist:
   finished transfer.
 
 Every copy is verified independently: source SHA-256 is recorded, the destination copy is closed and
-flushed, its size checked, then its SHA-256 recomputed by reading it back. Local copies are written
-with `F_NOCACHE` so that read-back reaches the device rather than the buffer cache
-(`Docs/progress-performance.md`); don't drop the hint or add a write path without it.
+flushed, its size checked, then its SHA-256 recomputed by reading it back. Every copy is written
+with `F_NOCACHE` so that read-back reaches the device rather than the buffer cache — network
+destinations included, since the client otherwise answers the read-back from its own page cache for
+an unpredictable share of each transfer (`Docs/progress-performance.md`,
+`Docs/network-destinations.md`); don't drop the hint or add a write path without it.
 
 Sandboxing: the app target uses App Sandbox with user-selected read/write folders. Access outliving a
 launch requires an app-scoped security bookmark via `SecurityScopedBookmarkStore`; per-transfer

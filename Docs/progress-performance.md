@@ -234,9 +234,106 @@ it would read memory every time.
 `copyExclusive` now sets `F_NOCACHE` on each destination that `fstatfs` reports
 as `MNT_LOCAL`. That removes the dependence on timing, and at card-reader
 speeds the hint costs nothing. Its cost only appears once a source can feed a
-destination faster than about 450 MB/s. Network mounts are left alone: reopening
-the file is what reaches the server there, and `F_NOCACHE` is no bypass
-([network-destinations.md](network-destinations.md)).
+destination faster than about 450 MB/s.
+
+Network mounts are left alone, and the reason given here used to be that
+reopening the file is what reaches the server there. That was asserted, never
+measured. `NetworkVerificationCacheProbe` measures it, bracketing each read-back
+with `nfsstat -c` so the server's own view decides: READ RPCs at the mount's
+`rsize` are the bytes the server actually served. Against an NFSv3 share,
+24 x 6 MiB per mode, four runs:
+
+| Read-back of a freshly copied file | Bytes from the server, range over six runs |
+| --- | --- |
+| CardVault's order: copy, dates, read back | 21-50% |
+| The same without the date write | 21-63% |
+| `F_NOCACHE` on the read handle | 4-50% |
+| `F_FLUSH_DATA` before the read | 13-38% |
+| `msync(MS_INVALIDATE)` before the read | 100%, every file, every run |
+| **`F_NOCACHE` on the *write* handle** | **100%, every file, every run** |
+
+The outcome is all or nothing per file: a file is either read entirely from the
+server at share speed (40-65 MB/s here) or entirely from memory at 400-1400 MB/s,
+and `mincore` residency agrees with the RPC count exactly, so it does describe an
+NFS file after all. Which files land which way is eviction luck, and it moves by
+a factor of three between runs of the same probe. So on a network destination the
+read-back currently proves an unpredictable fraction of each transfer.
+
+`F_NOCACHE` on the read side is no bypass, exactly as on a local resident file,
+and `F_FLUSH_DATA` does nothing either. Two things do work. `msync(MS_INVALIDATE)`
+drops the cached pages before the read. Better, `F_NOCACHE` on the *write* handle
+leaves nothing resident to begin with — the same hint `copyExclusive` already
+sets for local destinations and skipped here, which the sentence above was wrong
+to rule out: it was never the write side that was measured. The write-side hint
+costs nothing on the copy (35.3 against 34.7 MB/s to the share), needs no mapping
+of every verified file in the read-back path, and is a documented caching hint
+rather than an advisory side effect of `msync` that could stop working silently.
+
+So `copyExclusive` now sets the hint on every destination, and
+`keepNetworkCopiesOutOfCache` exists only so this benchmark can still price the
+difference. What it costs is not the copy but the
+read-back, which stops being a 620 MB/s read of memory and becomes a 49 MB/s read
+of the share — and most of that hides behind the next file's copy, so the
+transfer pays far less than the read-back does. `measureNetworkCacheHint`
+alternates the two settings and reports medians, because one pair of runs cannot
+separate a change this size from the share's own drift:
+
+| Network destination, 64 x 6 MiB, four rounds | Runs | Median | Per file |
+| --- | --- | --- | --- |
+| Cache hint on local destinations only (shipped) | 18.4, 18.7, 18.9, 18.5 s | 18.7 s | 0.29 s |
+| Cache hint on the network destination too | 20.4, 20.2, 20.3, 21.4 s | 20.4 s | 0.32 s |
+
+**+9.1%**, with 3% and 6% spread inside each setting and no overlap between them:
+every run of one is slower than every run of the other. So honest verification on
+a share costs about a tenth of the transfer, not the third or more that the
+read-back's own slowdown would suggest. That is the price of the hint being on,
+and it is paid for every network destination now.
+
+On SMB it costs considerably more, and for a reason the probe explains. Against
+an `smbfs` mount of the same server, 16 files per mode:
+
+| Read-back mode | Resident | From the server | Read rate |
+| --- | --- | --- | --- |
+| What shipped before | 100% | 0%, all 16 files | 938 MB/s |
+| The same without the date write | 100% | 0%, all 16 files | 1053 MB/s |
+| `F_NOCACHE` on the read handle | 100% | — | 50 MB/s |
+| `F_FLUSH_DATA` before the read | 100% | 0%, all 16 files | 1019 MB/s |
+| `msync(MS_INVALIDATE)` before the read | 0% | 100%, all 16 files | 70 MB/s |
+| `F_NOCACHE` on the *write* handle | 0% | 100%, all 16 files | 74 MB/s |
+
+SMB was worse than NFS, not better: every byte of every file came from memory,
+rather than the unpredictable fraction NFS gave. So the baseline was fast because
+verification was not really happening, and making it honest costs the whole
+read-back:
+
+| SMB destination, 64 x 6 MiB, four rounds | Runs | Median | Per file |
+| --- | --- | --- | --- |
+| Hint on local destinations only | 16.1, 16.0, 16.0, 16.2 s | 16.1 s | 0.25 s |
+| Hint on the network destination too | 21.0, 21.1, 22.2, 21.1 s | 21.1 s | 0.33 s |
+
+**+31.6%**, with 1% and 6% spread and no overlap between the sets. The share where
+the read-back proved least is the one where fixing it costs most, which is an
+argument for the hint rather than against it: the alternative is to skip the fix
+exactly where the gap was total.
+
+`smbfs` exposes no per-operation client counters, so those rows are judged by
+mincore residency and read rate. On NFS, where `nfsstat -c` does give the server's
+view, residency agreed with the RPC count file for file in every mode, which is
+what makes it usable on its own here.
+
+Two mounts of one server are not every share. `fcntl` is advisory and its result
+is unchecked, so a client that ignores the hint behaves exactly as it did before.
+Note also that `F_NOCACHE` on the *read* handle does force a real read on SMB
+while doing nothing on NFS — the claim that it is no bypass is specific to NFS,
+not general.
+
+An earlier pair of one-shot runs gave 17.2 s and 32.4 s for the same
+configuration and looked like noise too large to measure against. Nothing in the
+eight alternating runs above reproduced it; it was load from elsewhere on the
+share. One-shot comparisons on a network destination are not worth making.
+
+See [network-destinations.md](network-destinations.md) for what a verified copy on
+a share can and cannot prove, and #108.
 
 ## Verification alongside the copy
 

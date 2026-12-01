@@ -220,4 +220,95 @@ private actor Counter {
         if snapshot.bytesPerSecond != nil { withRate += 1 }
     }
 }
+
+extension ProgressBenchmark {
+    /// What honest verification costs on a network destination.
+    ///
+    /// Read-back overlaps the next copy, so the read-back's own slowdown is not
+    /// the transfer's slowdown, and a single pair of runs cannot tell the two
+    /// apart: the same configuration and the same bytes have measured 17.2 s and
+    /// 32.4 s against one NFSv3 share. So each round runs both settings and
+    /// alternates which goes first, and the summary reports medians rather than
+    /// one number per setting.
+    ///
+    ///     CARDVAULT_BENCH_NETWORK_DESTINATION=/Volumes/share \
+    ///       swift test --disable-sandbox -Xswiftc -DCARDVAULT_BENCHMARK \
+    ///       --filter ProgressBenchmark/measureNetworkCacheHint
+    @Test("Measure what keeping network copies out of the cache costs",
+          .enabled(if: ProcessInfo.processInfo.environment["CARDVAULT_BENCH_NETWORK_DESTINATION"] != nil))
+    func measureNetworkCacheHint() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let share = URL(filePath: env["CARDVAULT_BENCH_NETWORK_DESTINATION"] ?? "", directoryHint: .isDirectory)
+        let rounds = Int(env["CARDVAULT_BENCH_ROUNDS"] ?? "") ?? 3
+        let fileCount = Int(env["CARDVAULT_BENCH_FILES"] ?? "") ?? 64
+        let root = FileManager.default.temporaryDirectory.appending(path: "CardVaultBench-\(UUID().uuidString)")
+        let remote = share.appending(path: "CardVaultBench-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appending(path: "source/DCIM"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appending(path: "primary"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: remote)
+        }
+        for index in 0..<fileCount {
+            try Data(repeating: UInt8(index), count: 6 * 1_048_576)
+                .write(to: root.appending(path: "source/DCIM/IMG_\(index).CR3"))
+        }
+        let files = try SourceScanner().scan(root: root.appending(path: "source"), mode: .preserveCard).files
+        let plan = TransferPlan(
+            name: "Bench", mode: .preserveCard, sourceRootPath: root.appending(path: "source").path,
+            sourceVolume: VolumeIdentity(displayName: "CARD", isRemovable: true),
+            files: files,
+            destinations: [
+                DestinationPlan(label: "Primary", rootPath: root.appending(path: "primary").path,
+                                volume: VolumeIdentity(displayName: "primary", physicalStoreIdentifier: "disk0")),
+                DestinationPlan(label: "Backup", rootPath: remote.path,
+                                volume: VolumeIdentity(displayName: "share", isLocal: false)),
+            ])
+
+        // Both settings run the shipped shape; only the write-side cache hint on
+        // the network destination differs.
+        let settings: [(String, Bool)] = [("cached", false), ("nocache", true)]
+        var elapsedBySetting: [String: [TimeInterval]] = [:]
+        for round in 0..<rounds {
+            for (label, hint) in round % 2 == 0 ? settings : settings.reversed() {
+                for destination in [root.appending(path: "primary"), remote] {
+                    for item in try FileManager.default.contentsOfDirectory(at: destination,
+                                                                           includingPropertiesForKeys: nil) {
+                        try FileManager.default.removeItem(at: item)
+                    }
+                }
+                let coordinator = TransferCoordinator(
+                    fileSystem: LocalFileSystem(keepNetworkCopiesOutOfCache: hint), tuning: .default)
+                let start = Date()
+                let outcome = try await coordinator.execute(plan: plan)
+                let elapsed = Date().timeIntervalSince(start)
+                #expect(outcome.state == .verified)
+                elapsedBySetting[label, default: []].append(elapsed)
+                print("BENCH network-cache-hint round=\(round + 1) setting=\(label) "
+                      + "elapsed=\(String(format: "%.1f", elapsed))s "
+                      + "payload=\(String(format: "%.1f", Double(plan.totalBytes) / 1e6 / elapsed))MBps "
+                      + "perFile=\(String(format: "%.2f", elapsed / Double(files.count)))s")
+            }
+        }
+        func median(_ values: [TimeInterval]) -> TimeInterval {
+            let sorted = values.sorted()
+            return sorted.isEmpty ? 0 : sorted[sorted.count / 2]
+        }
+        let cached = median(elapsedBySetting["cached"] ?? [])
+        let nocache = median(elapsedBySetting["nocache"] ?? [])
+        print("BENCH network-cache-hint SUMMARY rounds=\(rounds) files=\(files.count) "
+              + "cached_median=\(String(format: "%.1f", cached))s "
+              + "nocache_median=\(String(format: "%.1f", nocache))s "
+              + "delta=\(String(format: "%+.1f", (nocache - cached) / max(cached, 0.001) * 100))%")
+        // The spread within one setting bounds what a difference between the two
+        // can be read as: a delta smaller than this says nothing.
+        for (label, values) in elapsedBySetting.sorted(by: { $0.key < $1.key }) {
+            let spread = (values.max()! - values.min()!) / max(median(values), 0.001) * 100
+            print("BENCH network-cache-hint spread setting=\(label) "
+                  + "runs=\(values.map { String(format: "%.1f", $0) }.joined(separator: ",")) "
+                  + "spread=\(String(format: "%.0f", spread))%")
+        }
+    }
+}
 #endif
