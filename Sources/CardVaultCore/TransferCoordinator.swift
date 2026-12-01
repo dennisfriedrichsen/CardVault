@@ -14,6 +14,26 @@ public struct DestinationOutcome: Sendable, Identifiable {
     public var isVerified: Bool { failedFiles == 0 }
 }
 
+/// How long a run spent in each phase, measured by the coordinator's own clock.
+///
+/// Copy and verification are timed separately for the same reason their progress is: a
+/// finished copy is not a finished transfer, and the read-back is real time the user waited
+/// for. `total` runs from the start of the call to the end of finalisation, so it also covers
+/// preparing the destinations and moving each verified tree into place — it is not the sum
+/// of the two phases. A resumed run reports only its own time; work an earlier run did is
+/// not time anyone waited for now.
+public struct TransferTimings: Sendable, Equatable {
+    public let copy: Duration
+    public let verify: Duration
+    public let total: Duration
+
+    public init(copy: Duration, verify: Duration, total: Duration) {
+        self.copy = copy
+        self.verify = verify
+        self.total = total
+    }
+}
+
 public struct TransferOutcome: Sendable {
     public let transferID: UUID
     public let state: TransferState
@@ -22,14 +42,18 @@ public struct TransferOutcome: Sendable {
     /// Destination content CardVault refused to overwrite. Non-empty means the
     /// transfer paused before verification and is waiting on a decision.
     public let conflicts: [DestinationConflict]
+    /// Nil when the run stopped before verification, as a conflict pause does: a copy
+    /// duration with no verification beside it would read as a finished transfer.
+    public var timings: TransferTimings?
 
     public init(transferID: UUID, state: TransferState, destinations: [DestinationOutcome],
-                safeToEject: Bool, conflicts: [DestinationConflict] = []) {
+                safeToEject: Bool, conflicts: [DestinationConflict] = [], timings: TransferTimings? = nil) {
         self.transferID = transferID
         self.state = state
         self.destinations = destinations
         self.safeToEject = safeToEject
         self.conflicts = conflicts
+        self.timings = timings
     }
 
     public var requiresConflictResolution: Bool { !conflicts.isEmpty }
@@ -85,22 +109,24 @@ public actor TransferCoordinator {
     }
 
     public func execute(plan: TransferPlan, progress: ProgressHandler? = nil) async throws -> TransferOutcome {
+        let began = now()
         var manifest = TransferManifest(plan: plan, now: now())
         let locations = try await prepare(locations: destinationLocations(plan))
         manifest.startedAt = now()
-        return try await run(plan: plan, manifest: &manifest, locations: locations, progress: progress)
+        return try await run(plan: plan, manifest: &manifest, locations: locations, began: began, progress: progress)
     }
 
     public func resume(plan: TransferPlan, manifestURL: URL,
                        progress: ProgressHandler? = nil) async throws -> TransferOutcome {
+        let began = now()
         var manifest = try await manifestStore.load(from: manifestURL)
         guard manifest.transferID == plan.id else { throw ManifestError.noValidManifest }
         let locations = try await prepare(locations: destinationLocations(plan))
-        return try await run(plan: plan, manifest: &manifest, locations: locations, progress: progress)
+        return try await run(plan: plan, manifest: &manifest, locations: locations, began: began, progress: progress)
     }
 
     private func run(plan: TransferPlan, manifest: inout TransferManifest, locations: [Location],
-                     progress: ProgressHandler?) async throws -> TransferOutcome {
+                     began: Date, progress: ProgressHandler?) async throws -> TransferOutcome {
         progressHandler = progress
         readBackThisRun = []
         networkRecordCovers = [:]
@@ -109,7 +135,9 @@ public actor TransferCoordinator {
         try await persist(manifest, locations: locations)
 
         do {
+            let copyBegan = now()
             let conflicts = try await copy(plan: plan, manifest: &manifest, locations: locations)
+            let copyEnded = now()
             // A conflict is a question for the user, not a failure to push past.
             // Verification and finalisation both wait until it is answered.
             if !conflicts.isEmpty {
@@ -119,8 +147,14 @@ public actor TransferCoordinator {
             try await persist(manifest, locations: locations)
             manifest.state = .verifying
             try await persist(manifest, locations: locations)
+            let verifyBegan = now()
             try await verify(plan: plan, manifest: &manifest, locations: locations)
-            return try await finish(plan: plan, manifest: &manifest, locations: locations)
+            let verifyEnded = now()
+            var outcome = try await finish(plan: plan, manifest: &manifest, locations: locations)
+            outcome.timings = TransferTimings(copy: Self.duration(from: copyBegan, to: copyEnded),
+                                              verify: Self.duration(from: verifyBegan, to: verifyEnded),
+                                              total: Self.duration(from: began, to: now()))
+            return outcome
         } catch is CancellationError {
             manifest.state = .cancelled
             manifest.errors.append("Transfer cancelled at a safe file boundary.")
@@ -132,6 +166,12 @@ public actor TransferCoordinator {
             await persistBestEffort(manifest, locations: locations)
             throw error
         }
+    }
+
+    /// Wall-clock dates, clamped: a clock stepped backwards mid-run must not
+    /// report a phase as having taken negative time.
+    private static func duration(from start: Date, to end: Date) -> Duration {
+        .milliseconds(Int64((max(0, end.timeIntervalSince(start)) * 1000).rounded()))
     }
 
     private struct ReadBack: Hashable, Sendable {

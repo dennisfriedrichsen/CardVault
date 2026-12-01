@@ -569,8 +569,13 @@ private struct ProgressPanel: View {
 
     var body: some View {
         Panel(title: "Progress") {
-            Text(estimates ?? "").monospacedDigit()
-                .accessibilityLabel(estimates.map { "Estimated performance: \($0)" } ?? "")
+            if let summary {
+                Text(summary.text).monospacedDigit()
+                    .accessibilityLabel(summary.spoken)
+            } else {
+                Text(estimates ?? "").monospacedDigit()
+                    .accessibilityLabel(estimates.map { "Estimated performance: \($0)" } ?? "")
+            }
         } content: {
             VStack(alignment: .leading, spacing: 6) {
                 bar("Copy", model.copyProgress)
@@ -633,6 +638,27 @@ private struct ProgressPanel: View {
         let parts = [rateText(running), remainingText(running)].compactMap { $0 }
         guard !parts.isEmpty else { return nil }
         return "Estimated · " + parts.joined(separator: " · ")
+    }
+
+    /// Measured, not estimated, so it takes the estimate's place only once the
+    /// run is over. A conflict pause has no timings: it stopped before
+    /// verification, and a copy time alone would read as a finished transfer.
+    private var summary: (text: String, spoken: String)? {
+        guard !isStopped, let timings = model.outcome?.timings else { return nil }
+        func shown(_ duration: Duration) -> String { Self.durationText(duration, spoken: false) }
+        func spoken(_ duration: Duration) -> String { Self.durationText(duration, spoken: true) }
+        return ("Took \(shown(timings.total)) · Copy \(shown(timings.copy)) · Verify \(shown(timings.verify))",
+                "Transfer took \(spoken(timings.total)). Copying took \(spoken(timings.copy)), "
+                    + "verifying took \(spoken(timings.verify)).")
+    }
+
+    /// Narrow on screen so three durations fit the title-row slot the estimate
+    /// uses; spelled out for VoiceOver, which would read "3m" as metres.
+    private static func durationText(_ duration: Duration, spoken: Bool) -> String {
+        guard duration >= .seconds(1) else { return spoken ? "less than a second" : "<1s" }
+        let seconds = min(duration.components.seconds, 60 * 60 * 99)
+        return Duration.seconds(seconds)
+            .formatted(.units(allowed: [.hours, .minutes, .seconds], width: spoken ? .wide : .narrow))
     }
 
     /// Photo bytes, not work bytes: with two destinations the work rate is three

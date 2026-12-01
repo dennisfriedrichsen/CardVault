@@ -195,6 +195,50 @@ struct ProgressTests {
             #expect(!outcome.destinations[1].isVerified)
         }
     }
+
+    @Test("A finished run reports copy, verification and total time separately")
+    func finishedRunReportsPhaseTimings() async throws {
+        try await withProgressFixture(destinationCount: 2) { plan, _ in
+            // Every reading moves the clock a second, so each phase measures
+            // as many seconds as it asked the time.
+            let clock = TickingClock(start: Date(timeIntervalSince1970: 1_700_000_000))
+            let outcome = try await TransferCoordinator(now: { clock.now }).execute(plan: plan)
+
+            #expect(outcome.state == .verified)
+            let timings = try #require(outcome.timings)
+            #expect(timings.copy > .zero)
+            #expect(timings.verify > .zero)
+            // Preparation and finalisation belong to neither phase but are
+            // still time the user waited, so the total is more than the sum.
+            #expect(timings.total > timings.copy + timings.verify)
+        }
+    }
+
+    @Test("A transfer paused on a conflict reports no timings")
+    func conflictPauseHasNoTimings() async throws {
+        try await withProgressFixture(destinationCount: 1) { plan, roots in
+            let staging = TransferLayout(plan: plan).stagingRoot(in: roots[0])
+            let existing = TransferLayout.originalsRoot(inStaging: staging).appending(path: "DCIM")
+            try FileManager.default.createDirectory(at: existing, withIntermediateDirectories: true)
+            try Data("someone else's".utf8).write(to: existing.appending(path: "photo.CR3"))
+
+            let outcome = try await TransferCoordinator().execute(plan: plan)
+            #expect(outcome.requiresConflictResolution)
+            #expect(outcome.timings == nil)
+        }
+    }
+}
+
+private final class TickingClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+    init(start: Date) { current = start }
+    var now: Date {
+        lock.lock()
+        defer { lock.unlock() }
+        current += 1
+        return current
+    }
 }
 
 private actor SnapshotRecorder {

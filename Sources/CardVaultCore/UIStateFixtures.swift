@@ -300,6 +300,11 @@ extension UIStateFixture {
 
     // MARK: - Outcomes
 
+    /// Matches the finished bars' elapsed times, with a few seconds of
+    /// preparation and finalisation that belong to neither phase.
+    private static let finishedTimings = TransferTimings(copy: .seconds(122), verify: .seconds(61),
+                                                         total: .seconds(189))
+
     private static let primaryURL = URL(filePath: "/Volumes/Field Archive/2026-08-26", directoryHint: .isDirectory)
     private static let backupURL = URL(filePath: "/Volumes/Backup Shuttle/2026-08-26", directoryHint: .isDirectory)
     /// The staging shape, derived rather than spelled, so a fixture cannot
@@ -318,7 +323,7 @@ extension UIStateFixture {
                        DestinationOutcome(id: backupDestinationID, label: "Backup", verifiedFiles: 13,
                                           failedFiles: 0, finalURL: backupURL,
                                           manifestURL: TransferLayout.manifestURL(inStaging: backupURL))],
-        safeToEject: true)
+        safeToEject: true, timings: finishedTimings)
 
     private static let networkPrimaryURL = URL(filePath: "/Volumes/files-photos/2026-08-26",
                                                directoryHint: .isDirectory)
@@ -336,7 +341,7 @@ extension UIStateFixture {
                        DestinationOutcome(id: backupDestinationID, label: "Backup", verifiedFiles: 13,
                                           failedFiles: 0, finalURL: networkBackupURL,
                                           manifestURL: TransferLayout.manifestURL(inStaging: networkBackupURL))],
-        safeToEject: true)
+        safeToEject: true, timings: finishedTimings)
 
     /// A verified primary never masks a failed backup, so the fixture keeps both
     /// results and the transfer stays `partiallySuccessful`.
@@ -350,7 +355,7 @@ extension UIStateFixture {
                        DestinationOutcome(id: backupDestinationID, label: "Backup", verifiedFiles: 9,
                                           failedFiles: 4, finalURL: nil,
                                           manifestURL: TransferLayout.manifestURL(inStaging: backupStagingURL))],
-        safeToEject: true)
+        safeToEject: true, timings: finishedTimings)
 
     static let needsAttentionOutcome = TransferOutcome(
         transferID: transferID, state: .needsAttention,
