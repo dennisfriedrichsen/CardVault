@@ -344,6 +344,24 @@ the read-back proved least is the one where fixing it costs most, which is an
 argument for the hint rather than against it: the alternative is to skip the fix
 exactly where the gap was total.
 
+Measured again on the same share once both dates went into one `setattrlist`
+(#112) and the next file's hash began running during this file's write (#113),
+in two sessions of four and three alternating rounds:
+
+| SMB destination, 64 x 6 MiB, seven rounds | Runs | Median | Per file |
+| --- | --- | --- | --- |
+| Hint on local destinations only | 15.8, 14.9, 14.8, 14.9, 14.7, 14.5, 15.0 s | 14.9 s | 0.23 s |
+| Hint on the network destination too (shipped) | 19.4, 19.6, 19.7, 19.9, 19.6, 20.3, 19.4 s | 19.6 s | 0.31 s |
+
+**+31.5%**: the hint costs what it did, because neither change touches the
+read-back that is its whole cost. Both settings got faster by about the same
+1.2–1.5 s, roughly 20 ms per file. About 5 ms of that is the single date write;
+the rest cannot be split between the prefetch and the share's drift from one
+day to the next. Against the 16.1 s measured before the hint, an SMB transfer
+now costs about 22% more rather than 31%. The benchmark's source is a local
+temporary folder, not a card, so this says nothing about how much of a card's
+idle time the prefetch recovers on a network destination.
+
 `smbfs` exposes no per-operation client counters, so those rows are judged by
 mincore residency and read rate. On NFS, where `nfsstat -c` does give the server's
 view, residency agreed with the RPC count file for file in every mode, which is
