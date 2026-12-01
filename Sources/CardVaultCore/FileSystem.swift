@@ -424,16 +424,29 @@ public actor LocalFileSystem {
         }
         if modificationDate == nil { outcome.modificationDate = .unrecorded }
 
+        // Both dates in one request where both are wanted: on a share each
+        // separate write is its own round trip. A refusal falls through to the
+        // per-date path below, which costs an extra round trip only when the
+        // destination was going to refuse anyway.
+        var wroteTogether = false
+        if outcome.creationDate == .pending, outcome.modificationDate == .pending,
+           let creationDate, let modificationDate {
+            wroteTogether = Self.setBothDates(path: url.path,
+                                              creation: creationDate, modification: modificationDate)
+        }
+
         // Creation first, so that a file system which touches the modification
         // time as a side effect of the birth-time write cannot undo the date
         // that actually matters.
-        if outcome.creationDate == .pending, let creationDate {
-            do { try fileManager.setAttributes([.creationDate: creationDate], ofItemAtPath: url.path) }
-            catch { outcome.creationDate = .failed; failure = error }
-        }
-        if outcome.modificationDate == .pending, let modificationDate {
-            do { try fileManager.setAttributes([.modificationDate: modificationDate], ofItemAtPath: url.path) }
-            catch { outcome.modificationDate = .failed; failure = error }
+        if !wroteTogether {
+            if outcome.creationDate == .pending, let creationDate {
+                do { try fileManager.setAttributes([.creationDate: creationDate], ofItemAtPath: url.path) }
+                catch { outcome.creationDate = .failed; failure = error }
+            }
+            if outcome.modificationDate == .pending, let modificationDate {
+                do { try fileManager.setAttributes([.modificationDate: modificationDate], ofItemAtPath: url.path) }
+                catch { outcome.modificationDate = .failed; failure = error }
+            }
         }
 
         // Read back from a fresh URL: resource values are cached per instance,
@@ -449,6 +462,40 @@ public actor LocalFileSystem {
         }
         if outcome.hasFailure, let failure { outcome.error = String(describing: failure) }
         return outcome
+    }
+
+    /// Both dates in a single `setattrlist(2)`. `FileManager.setAttributes` takes
+    /// one date per call and issues one request per call, which on a network
+    /// destination is a round trip per date: 24.3 ms per file against an SMB
+    /// share where this costs 14.1 ms (`Docs/progress-performance.md`). It also
+    /// retires the ordering hazard the per-date path has to work around, since
+    /// the kernel applies both times in one operation and neither can disturb
+    /// the other.
+    ///
+    /// Returns false when the call was refused, leaving the caller to retry one
+    /// date at a time: a combined refusal says nothing about *which* date the
+    /// destination would not take, and `TimestampOutcome` promises that
+    /// attribution per date.
+    private static func setBothDates(path: String, creation: Date, modification: Date) -> Bool {
+        var list = attrlist()
+        list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        // The buffer is read in bitmap order, and ATTR_CMN_CRTIME precedes
+        // ATTR_CMN_MODTIME, so the creation time is the first field below.
+        list.commonattr = attrgroup_t(ATTR_CMN_CRTIME) | attrgroup_t(ATTR_CMN_MODTIME)
+        var times = (timeValue(creation), timeValue(modification))
+        return withUnsafeMutableBytes(of: &times) { buffer in
+            setattrlist(path, &list, buffer.baseAddress, buffer.count, 0) == 0
+        }
+    }
+
+    /// `setattrlist` takes whole nanoseconds, so the sub-second part of a time
+    /// the card actually recorded has to be carried across rather than truncated
+    /// to the second.
+    private static func timeValue(_ date: Date) -> timespec {
+        let seconds = date.timeIntervalSince1970
+        let whole = floor(seconds)
+        let nanoseconds = ((seconds - whole) * 1_000_000_000).rounded()
+        return timespec(tv_sec: Int(whole), tv_nsec: min(Int(nanoseconds), 999_999_999))
     }
 
     private func agrees(_ readBack: Date?, _ expected: Date, _ tolerance: TimeInterval) -> Bool {
