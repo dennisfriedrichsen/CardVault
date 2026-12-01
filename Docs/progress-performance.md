@@ -359,9 +359,12 @@ to the external SSD alone reached roughly half of what the reader delivers raw.
 Now the hash of file N+1 starts, on its own `LocalFileSystem` peer, as soon as
 file N's hash is in hand, and runs while file N is checked for conflicts,
 written, flushed and dated. It is the same read as before — the independent
-pass that produces the source digest — only earlier. File N's copy reads its
-source from the pages its own hash just brought into memory, so the card serves
-one read at a time either way, and at most one extra photo is held in memory.
+pass that produces the source digest — only earlier. File N's copy normally
+reads its source from the pages its own hash just brought into memory, so the
+card usually serves only the next file's hash, and at most one extra photo is
+held in memory. Under memory pressure those pages can be evicted first, and then
+file N's copy reads the card alongside that hash: slower, never wrong, since the
+copy is still checked against file N's recorded digest.
 
 A failure of that hash is held until file N+1's turn, so the transfer stops
 where it always did: after file N has finished. A transfer that stops for any
