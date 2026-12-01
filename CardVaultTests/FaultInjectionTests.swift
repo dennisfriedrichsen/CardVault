@@ -174,6 +174,8 @@ struct FaultInjectionTests {
 
             #expect(outcome.state == .failed)
             #expect(outcome.destinations[0].verifiedFiles == 0)
+            // Nothing was read back, so the finished line must not say it was.
+            #expect(try #require(outcome.timings).verifiedDuringCopy == false)
             let manifest = try await fixture.manifest()
             #expect(manifest.files.allSatisfy { $0.destinations.values.allSatisfy { $0.copyState == .failed } })
             #expect(!FileManager.default.fileExists(atPath: fixture.finalRoot().path))

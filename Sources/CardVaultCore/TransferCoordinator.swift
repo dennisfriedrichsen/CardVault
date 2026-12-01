@@ -174,11 +174,18 @@ public actor TransferCoordinator {
             let verifyBegan = now()
             try await verify(plan: plan, manifest: &manifest, locations: locations)
             let verifyEnded = now()
+            // Only a read-back that actually read something, and that a later file's
+            // copy ran alongside, earns the "verified together" line. The last
+            // file's read-back has no later copy beside it, and a file whose
+            // copies all failed has nothing to read back: claiming either would
+            // describe verification that did not happen.
+            let lastIndex = manifest.files.indices.last ?? -1
+            let verifiedDuringCopy = readBackDuringCopy.contains { $0.key < lastIndex && !$0.value.isEmpty }
             var outcome = try await finish(plan: plan, manifest: &manifest, locations: locations)
             outcome.timings = TransferTimings(copy: Self.duration(from: copyBegan, to: copyEnded),
                                               verify: Self.duration(from: verifyBegan, to: verifyEnded),
                                               total: Self.duration(from: began, to: now()),
-                                              verifiedDuringCopy: !readBackDuringCopy.isEmpty)
+                                              verifiedDuringCopy: verifiedDuringCopy)
             return outcome
         } catch is CancellationError {
             manifest.state = .cancelled
