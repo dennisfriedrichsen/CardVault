@@ -31,9 +31,6 @@ These are #8's acceptance criteria, each with the steps that answer it:
 
 The run should record these, not be failed for them:
 
-- **Disk images look independent.** Disk Arbitration reports each mounted disk image as its own
-  external whole disk, so two images on the internal SSD produce no `same-device` warning. That's
-  why the device rows (C) use real drives only. C7 records the behavior (#121).
 - **A stalled NFS hard mount** blocks inside the kernel, and Stop can't interrupt it until the mount
   recovers (`network-destinations.md`, "Not covered"). E9 records what the screen shows.
 - **SMB has seen less than NFS.** The `._` sidecar behavior and the `same-server` warning were
@@ -172,7 +169,9 @@ For each step: run a Preserve Card transfer from the exFAT card, then run `compa
 
 **C3. Two folders on one drive.** Preflight warns `same-volume`.
 
-**C4. Two partitions of one drive.** Preflight warns `same-device`.
+**C4. Two partitions of one drive.** Preflight warns `same-device`. Run it with both partitions
+formatted APFS: each becomes its own APFS container, which is the case Disk Arbitration alone
+reported as two devices before #121.
 
 **C5. Two exports from one NAS on the same pool,** once over NFS and once over SMB.
 - Preflight warns `same-server`, naming the server. The transfer is not blocked.
@@ -181,8 +180,9 @@ For each step: run a Preserve Card transfer from the exFAT card, then run `compa
 **C6. Two exports from separate pools of one server.** Still `same-server`: CardVault can't see the
 pools. Confirm the wording says only that one server answers for both, not that they share disks.
 
-**C7. Two disk images on the internal SSD** (`CVT_APFS` and `CVT_HFS`). Record whether any
-independence warning appears. The known gap above (#121) predicts none.
+**C7. Two disk images on the internal SSD** (`CVT_APFS` and `CVT_HFS`). Preflight warns
+`same-device`: both images are files on the internal SSD (#121). Then pair `CVT_APFS` with a real
+external drive and expect no warning.
 
 ## D. Modes
 

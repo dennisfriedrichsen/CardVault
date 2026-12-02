@@ -9,10 +9,9 @@
 # Images grow as they fill and start near empty. Each mounts at
 # /Volumes/CVT_<FORMAT>.
 #
-# Not for the device rows. Every image is reported to Disk Arbitration as its
-# own external whole disk, so CardVault treats two images as separate hardware
-# even though both live on this Mac's internal SSD. Use real drives wherever
-# the checklist asks about independence.
+# Every image lives on the drive holding this directory, and CardVault resolves
+# it to that drive (#121), so two images here are the same device. The device
+# rows other than C7 still use real drives: they are about real hardware.
 set -euo pipefail
 
 detach=0
