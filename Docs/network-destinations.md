@@ -175,8 +175,50 @@ It costs about 9% on an NFS transfer and about 32% on an SMB
 one ([progress-performance.md](progress-performance.md)). SMB is the more
 expensive because it was the more thoroughly wrong: there the read-back came
 entirely from memory for every file, so the old speed was the speed of not
-verifying. The hint is advisory, so a share whose client ignores it behaves as it
-did before.
+verifying.
+
+### Checking that the read-back reached the server
+
+The hint is advisory and the kernel never says whether it took, so a share whose
+client ignored it would have verified against memory again with nothing to show for
+it (#111). Every network read-back is therefore checked, on the descriptor it is
+about to read from, after the size check and immediately before the first byte:
+
+1. `mincore` over an untouched mapping of the copy. No resident page: the read
+   reaches the server, recorded as `server`.
+2. Otherwise `msync(MS_INVALIDATE)`, then measure again. Nothing left: recorded as
+   `serverAfterEviction`.
+3. Pages still resident: the read-back goes ahead, and a matching digest is
+   recorded as `verified` with `clientMemory`.
+
+Residency is trustworthy here because #109 checked it against the server's own
+count: on NFS it matched `nfsstat -c`'s READ RPCs file for file in every run, and
+on SMB it matched the read rate. Eviction forced every byte from the server on
+both, which the coordinator now confirms end to end. With the hint withheld on
+purpose, so eviction has to do the work, 12 files of 6 MiB per share:
+
+| share | hint on | hint withheld |
+| --- | --- | --- |
+| NFS `files-local` | 12 `server` | 1 `server`, 11 `serverAfterEviction` |
+| NFS `files-fast` | 12 `server` | 2 `server`, 10 `serverAfterEviction` |
+| NFS `files-photos` | 12 `server` | 12 `serverAfterEviction` |
+| SMB `photos-fast` | 12 `server` | 12 `serverAfterEviction` |
+
+No file verified against memory in either column. The check is not free on a
+share: `mincore` itself is local, but mapping a file costs about 3.5 ms on NFS and
+SMB alike. It runs on the descriptor the read-back already holds, because a second
+`open` would cost another 3 ms on NFS. At the rates above, a 6 MiB file takes
+350–450 ms to copy and verify, so the check adds about 1%. Eviction re-reads
+nothing. It only drops pages, and the read that follows is the one verification
+was going to do anyway.
+
+A `clientMemory` copy is still finalised. Its digest matched what the client
+returned, and turning that into a failure would leave every transfer to such a
+mount unfinishable. What it does not have is the claim above. The manifest records
+it per file, the run gets one `warnings` line per destination, and the finished
+screen says *Copies match, but not all were read back from the server* rather than
+*fully verified*. `unmeasured` means residency could not be read at all. It qualifies
+nothing and is recorded so the gap shows up in the manifest.
 
 A limit remains even now that the read reaches the server. The server
 has its own cache, and a ZFS export will answer a read of a file it just wrote
@@ -286,6 +328,15 @@ Pure-function coverage is in `CardVaultTests/VolumeTopologyTests.swift` (`Networ
 CARDVAULT_NETWORK_VOLUME=/Volumes/files-photos \
 CARDVAULT_NETWORK_VOLUME_2=/Volumes/files-local \
 swift test --disable-sandbox --filter NetworkVolumeManualTests
+```
+
+`NetworkReadBackTests` covers each read-back outcome against a scripted page cache, with no mount
+needed. `NetworkVerificationCacheProbe/coordinatorRecordsReadBack` runs real transfers to a share,
+with the write hint on and with it withheld:
+
+```sh
+CARDVAULT_CACHE_PROBE_NETWORK_DEST=/Volumes/photos-fast \
+swift test --disable-sandbox --filter NetworkVerificationCacheProbe/coordinatorRecordsReadBack
 ```
 
 `CARDVAULT_NETWORK_VOLUME_2` should be another share on the *same server*; without it, the

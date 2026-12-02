@@ -684,6 +684,9 @@ final class AppModel {
                                          destinations: [DestinationPlan]) -> PrincipalUIState {
         guard let outcome else { return .needsAttention }
         if outcome.state == .verified {
+            // A match against this Mac's memory outranks where the copies went: it
+            // narrows what "verified" means, which the location line does not.
+            if outcome.hasReadBackFromMemory { return .verifiedFromClientMemory }
             // Verified either way; the state differs only in saying where the copies went.
             return outcome.isOnNetworkStorageOnly(given: destinations) ? .verifiedNetworkOnly : .verified
         }

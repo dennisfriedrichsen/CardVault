@@ -11,7 +11,24 @@ public struct DestinationOutcome: Sendable, Identifiable {
     /// destination without a `finalURL` has a durable record all the same, and
     /// history that cannot name it reports a connected drive as missing.
     public let manifestURL: URL?
+    /// Verified files whose read-back was answered at least partly from this
+    /// Mac's memory, so the server's copy of them is unconfirmed. Counted
+    /// apart from `verifiedFiles` rather than out of it: the digest did match,
+    /// and the destination is finalised, but the claim is narrower than the
+    /// one a read from the server makes and the user is told which it is.
+    public let readBackFromMemoryFiles: Int
     public var isVerified: Bool { failedFiles == 0 }
+
+    public init(id: UUID, label: String, verifiedFiles: Int, failedFiles: Int, finalURL: URL?,
+                manifestURL: URL?, readBackFromMemoryFiles: Int = 0) {
+        self.id = id
+        self.label = label
+        self.verifiedFiles = verifiedFiles
+        self.failedFiles = failedFiles
+        self.finalURL = finalURL
+        self.manifestURL = manifestURL
+        self.readBackFromMemoryFiles = readBackFromMemoryFiles
+    }
 }
 
 /// How long a run spent in each phase, measured by the coordinator's own clock.
@@ -62,6 +79,10 @@ public struct TransferOutcome: Sendable {
     }
 
     public var requiresConflictResolution: Bool { !conflicts.isEmpty }
+
+    /// Whether any verified copy was read back from this Mac's memory rather
+    /// than from the server that holds it.
+    public var hasReadBackFromMemory: Bool { destinations.contains { $0.readBackFromMemoryFiles > 0 } }
 
     /// Whether every destination this run produced a result for is on network storage.
     ///
@@ -635,6 +656,24 @@ public actor TransferCoordinator {
         }
     }
 
+    /// The digest matched, so the destination is finalised like any other; what
+    /// the user is owed is that the match was against this Mac's memory, which
+    /// confirms nothing about what the server stored. One line per destination,
+    /// in the register the date shortfall uses.
+    private func noteReadBackFromMemory(_ manifest: inout TransferManifest, locations: [Location]) {
+        for location in locations {
+            let count = manifest.files.count {
+                let result = $0.destinations[location.destination.id]
+                return result?.verification == .verified && result?.networkReadBack == .clientMemory
+            }
+            guard count > 0 else { continue }
+            manifest.warnings.append(
+                "\(location.destination.label): \(count.formatted()) \(count == 1 ? "copy" : "copies") matched the source, "
+                + "but \(count == 1 ? "it was" : "they were") read back from this Mac's memory rather than the server, "
+                + "so what the server stored is unconfirmed.")
+        }
+    }
+
     /// Stops before verification with everything already written left intact and
     /// durably recorded, so the user can resolve each conflict and resume.
     private func pause(manifest: inout TransferManifest, locations: [Location],
@@ -661,12 +700,15 @@ public actor TransferCoordinator {
     private struct VerificationJob: Sendable {
         let destinationID: UUID
         let url: URL
+        /// Network destinations have their residency measured before the read.
+        let isNetwork: Bool
     }
 
     private struct VerificationOutcomeRecord: Sendable {
         let destinationID: UUID
         let checksum: String?
         let error: String?
+        var networkReadBack: NetworkReadBack? = nil
     }
 
     private struct InFlightVerification {
@@ -757,7 +799,8 @@ public actor TransferCoordinator {
                 await recordBytes(file.byteCount, .verifying)
                 continue
             }
-            jobs.append(.init(destinationID: location.destination.id, url: url))
+            jobs.append(.init(destinationID: location.destination.id, url: url,
+                              isNetwork: !location.destination.volume.isLocal))
         }
         return jobs
     }
@@ -770,6 +813,9 @@ public actor TransferCoordinator {
                 manifest.files[index].destinations[record.destinationID]?.destinationChecksum = checksum
                 manifest.files[index].destinations[record.destinationID]?.verification =
                     checksum == sourceChecksum ? .verified : .mismatch
+                // Replaced, never kept: an earlier run's answer describes an
+                // earlier read.
+                manifest.files[index].destinations[record.destinationID]?.networkReadBack = record.networkReadBack
             } else {
                 manifest.files[index].destinations[record.destinationID]?.verification = .failed
                 manifest.files[index].destinations[record.destinationID]?.error = record.error
@@ -842,8 +888,14 @@ public actor TransferCoordinator {
         do {
             let size = try await reader.fileSize(job.url)
             guard size == expectedSize else { throw FileSystemError.unexpectedEndOfFile(job.url.lastPathComponent) }
-            let checksum = try await reader.checksum(job.url, expectedSize: expectedSize, onBytes: onBytes)
-            return .init(destinationID: job.destinationID, checksum: checksum, error: nil)
+            guard job.isNetwork else {
+                let checksum = try await reader.checksum(job.url, expectedSize: expectedSize, onBytes: onBytes)
+                return .init(destinationID: job.destinationID, checksum: checksum, error: nil)
+            }
+            let result = try await reader.networkReadBackChecksum(of: job.url, expectedSize: expectedSize,
+                                                                  onBytes: onBytes)
+            return .init(destinationID: job.destinationID, checksum: result.checksum, error: nil,
+                         networkReadBack: result.readBack)
         } catch {
             return .init(destinationID: job.destinationID, checksum: nil, error: String(describing: error))
         }
@@ -856,13 +908,15 @@ public actor TransferCoordinator {
         // Every file is counted, present in the destination's record or not: a
         // file with no entry has not been verified, and dropping it from both
         // counts would finalise a destination on a record that never mentions it.
-        let destinationResults = locations.map { location -> (Location, Int, Int) in
+        let destinationResults = locations.map { location -> (Location, Int, Int, Int) in
             let values = manifest.files.map { $0.destinations[location.destination.id] }
             return (location, values.count { $0?.verification == .verified },
-                    values.count { $0?.verification != .verified })
+                    values.count { $0?.verification != .verified },
+                    values.count { $0?.verification == .verified && $0?.networkReadBack == .clientMemory })
         }
         let successes = destinationResults.count { $0.2 == 0 }
         noteTimestampShortfalls(&manifest, locations: locations)
+        noteReadBackFromMemory(&manifest, locations: locations)
         manifest.completedAt = now()
         let outcomeState: TransferState =
             successes == locations.count ? .verified : (successes > 0 ? .partiallySuccessful : .failed)
@@ -874,14 +928,14 @@ public actor TransferCoordinator {
         await flushPhase(.finalizing, currentRelativePath: .some(nil))
         var outcomes: [DestinationOutcome] = []
         var finalized: [Location] = []
-        for (location, verified, failed) in destinationResults {
+        for (location, verified, failed, fromMemory) in destinationResults {
             guard failed == 0 else {
                 // Nothing is moved, so this destination's record stays in
                 // staging — where it keeps `outcomeState`, and where recovery
                 // finds it at the next launch.
                 outcomes.append(.init(id: location.destination.id, label: location.destination.label,
                                       verifiedFiles: verified, failedFiles: failed, finalURL: nil,
-                                      manifestURL: location.manifestURL))
+                                      manifestURL: location.manifestURL, readBackFromMemoryFiles: fromMemory))
                 continue
             }
             try await fileSystem.move(location.stagingRoot, to: location.finalRoot)
@@ -895,7 +949,7 @@ public actor TransferCoordinator {
             finalized.append(finalLocation)
             outcomes.append(.init(id: location.destination.id, label: location.destination.label,
                                   verifiedFiles: verified, failedFiles: failed, finalURL: location.finalRoot,
-                                  manifestURL: finalLocation.manifestURL))
+                                  manifestURL: finalLocation.manifestURL, readBackFromMemoryFiles: fromMemory))
         }
         // All source FileHandles are scoped and closed before this durable
         // transition. `.safeToEject` describes the card and is recorded only

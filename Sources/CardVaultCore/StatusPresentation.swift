@@ -23,6 +23,7 @@ public enum PrincipalUIState: String, CaseIterable, Sendable {
     case finalizing
     case verified
     case verifiedNetworkOnly
+    case verifiedFromClientMemory
     case primaryVerifiedBackupIncomplete
     case conflictPaused
     case interrupted
@@ -196,6 +197,17 @@ extension StatusPresentation {
                 symbolName: "externaldrive.badge.checkmark",
                 tone: .success,
                 announcement: "Transfer fully verified on network storage. Safe to eject. Every copy is on a server, not on a disk attached to this Mac. Safe to eject does not mean safe to erase.")
+        case .verifiedFromClientMemory:
+            StatusPresentation(
+                state: state,
+                // Every digest matched, so the card has been read in full and can come out.
+                // But some matched against this Mac's memory: the server's copy of those files
+                // was never read, and a green "fully verified" would claim it had been.
+                title: "Copies match, but not all were read back from the server — Safe to eject",
+                detail: "Some copies were read back from this Mac's memory, so what the server stored for them is unconfirmed. \(ejectionDetail)",
+                symbolName: "exclamationmark.shield.fill",
+                tone: .attention,
+                announcement: "Every copy matched the source, but some were read back from this Mac's memory rather than the server, so what the server stored for them is unconfirmed. Safe to eject. Safe to eject does not mean safe to erase.")
         case .primaryVerifiedBackupIncomplete:
             StatusPresentation(
                 state: state,
