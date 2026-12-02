@@ -8,6 +8,11 @@ Top-level fields record the schema and app versions, transfer UUID and name, dat
 mode, source identity, destinations, file records, warnings, and errors. Paths in file records are
 relative. Mount paths and security-scoped bookmark bytes are deliberately excluded.
 
+`applicationVersion` is the version and build of the app that created the transfer, such as
+`"0.6.0 (5)"`; a resume leaves it unchanged. Manifests written through 0.5.0 say `"1.0"` whatever
+the app was: that was a placeholder, not a version, so it identifies no build. `"unspecified"` means
+whatever wrote the manifest did not give a version.
+
 Each file records its source and destination relative paths, media classification, size, relevant
 timestamps, source SHA-256, and an independent copy/verification result for every destination UUID.
 A file is verified only when the SHA-256 calculated by rereading a closed destination file equals

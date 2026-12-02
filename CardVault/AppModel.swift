@@ -129,7 +129,8 @@ final class AppModel {
 
     private let scanner = SourceScanner()
     private let preflightService = TransferPreflightService()
-    private let coordinator = TransferCoordinator()
+    private let coordinator = TransferCoordinator(
+        applicationVersion: TransferManifest.applicationVersion(infoDictionary: Bundle.main.infoDictionary))
     private let volumeResolver = VolumeIdentityResolver(provider: DiskArbitrationTopologyProvider())
     private let volumeDiscovery = VolumeDiscoveryService()
     private let ejectionService: DiskEjectionService = DiskArbitrationEjectionService()

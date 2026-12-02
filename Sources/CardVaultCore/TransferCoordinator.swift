@@ -105,6 +105,7 @@ public actor TransferCoordinator {
     private let tuning: TransferTuning
     private let classifier: ConflictClassifier
     private let now: @Sendable () -> Date
+    private let applicationVersion: String
 
     /// Destination copies this run itself read back and matched to the source,
     /// as the classifier does when it satisfies a file instead of copying it.
@@ -139,17 +140,19 @@ public actor TransferCoordinator {
     public init(fileSystem: LocalFileSystem = LocalFileSystem(), manifestStore: ManifestStore = ManifestStore(),
                 tuning: TransferTuning = .default,
                 classifier: ConflictClassifier = ConflictClassifier(),
+                applicationVersion: String = TransferManifest.unspecifiedApplicationVersion,
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.fileSystem = fileSystem
         self.manifestStore = manifestStore
         self.tuning = tuning
         self.classifier = classifier
+        self.applicationVersion = applicationVersion
         self.now = now
     }
 
     public func execute(plan: TransferPlan, progress: ProgressHandler? = nil) async throws -> TransferOutcome {
         let began = now()
-        var manifest = TransferManifest(plan: plan, now: now())
+        var manifest = TransferManifest(plan: plan, applicationVersion: applicationVersion, now: now())
         let locations = try await prepare(locations: destinationLocations(plan))
         manifest.startedAt = now()
         return try await run(plan: plan, manifest: &manifest, locations: locations, began: began, progress: progress)
