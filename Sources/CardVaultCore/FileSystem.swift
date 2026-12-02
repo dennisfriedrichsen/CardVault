@@ -1,7 +1,13 @@
 import CryptoKit
 import Foundation
 
-public enum FileSystemOperation: String, Sendable { case read, write, createDirectory, remove, move, attributes }
+public enum FileSystemOperation: String, Sendable {
+    case read, write, createDirectory, remove, move, attributes
+    /// Flushing and closing a copy whose bytes are all written: the moment a
+    /// share's server is asked to make them durable, and where a full or
+    /// vanished device can still refuse them.
+    case commit
+}
 
 /// Why an injected fault stopped an operation. Each kind names a failure the
 /// hardware really produces, so a test reproduces a situation rather than a
@@ -247,6 +253,11 @@ public actor LocalFileSystem {
 
     public func fileSize(_ url: URL) async throws -> Int64 {
         try await injector?.check(.attributes, url: url)
+        // Resource values are cached per URL instance. The size check after a
+        // copy is only worth anything if it asks the file system, so an answer
+        // cached while a partial file was at this path must not be the one read.
+        var url = url
+        url.removeAllCachedResourceValues()
         let values = try url.resourceValues(forKeys: [.fileSizeKey])
         return Int64(values.fileSize ?? 0)
     }
@@ -433,6 +444,7 @@ public actor LocalFileSystem {
         for output in outputs {
             if let sourceFailure { discard(output, because: sourceFailure); continue }
             do {
+                try await injector?.check(.commit, url: output.url)
                 try output.handle.synchronize()
                 try output.handle.close()
                 guard output.written == expectedSize else {

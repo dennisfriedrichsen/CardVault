@@ -582,6 +582,77 @@ snapshot reported its phase complete before the copy's did — reproducible on
 the earlier code by turning throttling off, which
 `ProgressTests/overlappedPhasesStayIndependent` now does.
 
+## Committing each copy while the next file writes: measured, not shipped
+
+On a share `close()` is the commit, and it runs at the end of `copyExclusive`, so
+file N+1's copy waits for file N's commit. #88's standalone harness found that
+handing the still-open write handle to the verification step, which commits and
+closes it while the next file writes, ran about 1.5× faster on the NAS's slow
+pool. #116 built that inside the coordinator and measured it there. The
+prototype met all four of the issue's conditions:
+
+- `copied` was recorded only once the commit landed.
+- A refused commit was recorded as a copy failure.
+- The per-file order stayed flush, dates, size check, read-back.
+- No write handle outlived the transfer on success, a failed backup, a pulled
+  card, or a stop.
+
+It was not shipped, because the gain went away on real hardware.
+
+Same M3 Pro, Debug build, Wi-Fi 6E at about 4 ms round trip. Synthetic runs used
+32 files of 6 MiB generated on the internal SSD, so the source was already in
+memory, alternating which setting went first, four rounds:
+
+| Destinations | Inline commit, median | Deferred commit, median | Deferred faster |
+| --- | --- | --- | --- |
+| NFS `files-local` (slow pool) alone | 14.2 s | 11.9 s | 16%, 4 of 4 rounds |
+| NFS `files-fast` alone | 10.0 s | 9.3 s | 7%, 4 of 4 |
+| SMB `photos-fast` alone | 10.8 s | 10.7 s | none |
+| Internal SSD + SMB `photos-fast` | 11.1 s | 10.3 s | 7%, 3 of 4 |
+| Internal SSD alone, 64 files | 0.4 s | 0.3 s | inside the noise |
+
+The fast pool gained where #88's harness had found nothing. The prototype also
+moved the date write off the copy path along with the commit, which is the likely
+difference.
+
+Then a real card through `measureRealHardware`, with the internal SSD as Primary
+and a share as Backup. Each run copied about 1 GB of photos no earlier run had read:
+
+| Backup | Inline commit | Deferred commit |
+| --- | --- | --- |
+| NFS `files-local`, four rounds | 23.4, 22.8, 21.9, 24.5 MB/s | 26.4, 22.5, 24.0, 22.0 MB/s |
+| SMB `photos-fast`, two rounds | 26.9, 26.8 MB/s | 28.8, 27.2 MB/s |
+
+Over NFS the two settings are indistinguishable. In every round the faster run
+was the one whose slice held fewer files, whichever setting it used. Over SMB the
+difference is at most 1–7 percent from two rounds. With a card in the chain, the
+card and the share's write rate already bound the transfer, and every
+configuration runs near the share's verified-copy ceiling
+([With a network destination](#with-a-network-destination)). So the commit wait the
+handoff removes is not what the user waits on. It only shows when the source is
+already in memory, which is never true of a real ingest.
+
+Against that gain, the handoff would add the riskiest piece of the copy path: a
+write handle owned in turn by two tasks, with every way out of the transfer
+required to close it. It would also put each destination's record one file
+further behind the disk. That is safe, since a record that is behind only ever
+claims less, but it is real.
+
+Two things the prototype turned up did ship:
+
+- **The size check could answer from a cache.** `fileSize` read
+  `URL.resourceValues`, which caches per URL instance. The prototype's
+  verification step reused the copy's `URL`, which the conflict classifier had
+  already asked about while a partial file was at that path, and the size check
+  reported the partial file's size for a complete copy. The inline path only
+  avoided this because it builds a fresh `URL` for verification.
+  `LocalFileSystem.fileSize` now clears the cache before reading
+  (`CommitTests/fileSizeIsNeverCached`).
+- **Commit is now a fault point.** `FileSystemOperation.commit` covers the flush
+  and close at the end of each copy, so a device that takes every write and then
+  refuses to keep them can be posed. A refused commit is recorded as a copy
+  failure, never as a mismatch (`CommitTests/commitFailureIsACopyFailure`).
+
 ## What did not change
 
 Copy at 100 percent is a phase boundary, never a result, and so is a

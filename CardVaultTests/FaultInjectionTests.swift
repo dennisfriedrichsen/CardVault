@@ -1299,6 +1299,53 @@ private extension TransferManifest {
     }
 }
 
+/// The flush and close at the end of each copy, and the size check that
+/// follows them, are where a device that accepted every write can still say
+/// it did not keep them.
+@Suite("Commit and size check")
+struct CommitTests {
+    @Test("A refused commit is a copy failure, not a mismatch")
+    func commitFailureIsACopyFailure() async throws {
+        try await withFaultFixture { fixture in
+            let before = try await fixture.sourceSnapshot()
+            let injector = FaultInjector(rules: [
+                .init(.commit, pathContains: "Originals/DCIM/second.CR3", effect: .fail(.deviceFull))
+            ])
+            let outcome = try await fixture.coordinator(injector: injector).execute(plan: fixture.plan)
+
+            #expect(outcome.state == .failed)
+            #expect(outcome.destinations[0].verifiedFiles == 2)
+            let manifest = try await fixture.manifest()
+            let second = fixture.result(manifest, "second.CR3")
+            // "The device would not accept the bytes", never "the bytes came back wrong".
+            #expect(second.copyState == .failed)
+            #expect(second.verification == .pending)
+            #expect(second.error?.contains("destinationFull") == true)
+            // Created by this copy, so it is removed rather than left to look finished.
+            #expect(!FileManager.default.fileExists(atPath: fixture.stagedURL("second.CR3").path))
+            for name in ["first.CR3", "third.jpg"] {
+                #expect(fixture.result(manifest, name).verification == .verified)
+            }
+            try await fixture.expectSourceUnchanged(before)
+        }
+    }
+
+    /// `URL.resourceValues` caches per instance. A size check reusing a URL that
+    /// was asked about a partial file would report the partial size forever,
+    /// failing a good copy, or passing a short one that happens to match.
+    @Test("The size check asks the file system, not a URL's cache")
+    func fileSizeIsNeverCached() async throws {
+        try await withFaultFixture { fixture in
+            let url = fixture.root.appending(path: "growing.bin")
+            try Data(repeating: 1, count: 10).write(to: url)
+            #expect(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize == 10)
+
+            try Data(repeating: 2, count: 4_096).write(to: url)
+            #expect(try await LocalFileSystem().fileSize(url) == 4_096)
+        }
+    }
+}
+
 private func withFaultFixture(destinationCount: Int = 1, networkDestinations: Set<Int> = [],
                               _ body: (FaultFixture) async throws -> Void) async throws {
     let root = FileManager.default.temporaryDirectory

@@ -285,11 +285,11 @@ So the default mount stays. On a server and link where `measureNetworkBackup` do
 setting `nfs.client.mount.options` in `/etc/nfs.conf` (see `nfs.conf(5)`) applies the options to
 every NFS mount, including Connect to Server.
 
-The larger blocks also leave #116 (committing each copy while the next file writes) where it was.
-#116 recovers time spent waiting on the per-file commit, and nothing here suggests a larger RPC
-shortens that wait. On the fast pool the transfer stays bound by write speed at either block size,
-so #116 has as little to recover there as before. The slow pool, where the commit dominates, was not
-re-measured at 128 KiB.
+The larger blocks also leave the per-file commit where it was. #116 measured committing each copy
+while the next file writes and did not ship it: it recovered 7–16 percent on synthetic NFS runs, but
+nothing measurable with a real card, where the card and the share's write rate already set the pace
+([progress-performance.md](progress-performance.md), "Committing each copy while the next file
+writes").
 
 To reproduce, mount the export a second time as above. Then run the benchmark against a folder on
 each mount in turn, alternating which mount goes first:
