@@ -13,9 +13,10 @@ private struct MockTopologyProvider: VolumeTopologyProvider {
     }
 }
 
-private func node(partition: String, wholeDevice: String, uuid: UUID? = nil,
-                  name: String? = nil, mountPath: String? = nil) -> VolumeTopologyNode {
+private func node(partition: String, wholeDevice: String, physicalDevice: String?? = .none,
+                  uuid: UUID? = nil, name: String? = nil, mountPath: String? = nil) -> VolumeTopologyNode {
     VolumeTopologyNode(partitionIdentifier: partition, wholeDeviceIdentifier: wholeDevice,
+                       physicalDeviceIdentifier: physicalDevice ?? wholeDevice,
                        volumeUUID: uuid, volumeName: name, fileSystem: "exFAT", mountPath: mountPath,
                        isRemovable: true, isEjectable: true)
 }
