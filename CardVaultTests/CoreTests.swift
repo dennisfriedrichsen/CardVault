@@ -20,6 +20,14 @@ struct CoreTests {
         #expect(machine.state == .safeToEject)
     }
 
+    @Test("Application version comes from the bundle, never a made-up number")
+    func applicationVersionFromInfoDictionary() {
+        let both: [String: Any] = ["CFBundleShortVersionString": "0.5.0", "CFBundleVersion": "4"]
+        #expect(TransferManifest.applicationVersion(infoDictionary: both) == "0.5.0 (4)")
+        #expect(TransferManifest.applicationVersion(infoDictionary: ["CFBundleShortVersionString": "0.5.0"]) == "0.5.0")
+        #expect(TransferManifest.applicationVersion(infoDictionary: nil) == TransferManifest.unspecifiedApplicationVersion)
+    }
+
     @Test("State machine rejects verification before copying")
     func stateMachineInvalid() {
         var machine = TransferStateMachine(state: .ready)

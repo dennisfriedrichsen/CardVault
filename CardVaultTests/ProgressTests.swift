@@ -271,6 +271,16 @@ struct ProgressTests {
         }
     }
 
+    @Test("The manifest records the version of the app that wrote it")
+    func manifestRecordsApplicationVersion() async throws {
+        try await withProgressFixture(destinationCount: 1) { plan, _ in
+            let outcome = try await TransferCoordinator(applicationVersion: "0.5.0 (4)").execute(plan: plan)
+            let finalURL = try #require(outcome.destinations.first?.finalURL)
+            let manifest = try await ManifestStore().load(from: TransferLayout.manifestURL(inStaging: finalURL))
+            #expect(manifest.applicationVersion == "0.5.0 (4)")
+        }
+    }
+
     @Test("A transfer paused on a conflict reports no timings")
     func conflictPauseHasNoTimings() async throws {
         try await withProgressFixture(destinationCount: 1) { plan, roots in

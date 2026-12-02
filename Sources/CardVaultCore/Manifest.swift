@@ -15,6 +15,23 @@ public struct ManifestFile: Codable, Sendable, Identifiable {
 public struct TransferManifest: Codable, Sendable {
     public static let currentSchemaVersion = 1
 
+    /// Recorded when no build identified itself. The manifest is the record of
+    /// what wrote the copy, so a missing version says so rather than naming one.
+    public static let unspecifiedApplicationVersion = "unspecified"
+
+    /// The version and build of the app, read from its Info.plist. The build is
+    /// included because it is the number that always moves between releases.
+    public static func applicationVersion(infoDictionary: [String: Any]?) -> String {
+        let version = infoDictionary?["CFBundleShortVersionString"] as? String
+        let build = infoDictionary?["CFBundleVersion"] as? String
+        switch (version, build) {
+        case let (version?, build?): return "\(version) (\(build))"
+        case let (version?, nil): return version
+        case let (nil, build?): return "(\(build))"
+        case (nil, nil): return unspecifiedApplicationVersion
+        }
+    }
+
     public var schemaVersion: Int
     public var applicationVersion: String
     public var transferID: UUID
@@ -35,7 +52,7 @@ public struct TransferManifest: Codable, Sendable {
     public var warnings: [String]
     public var errors: [String]
 
-    public init(plan: TransferPlan, applicationVersion: String = "1.0", now: Date = Date()) {
+    public init(plan: TransferPlan, applicationVersion: String = unspecifiedApplicationVersion, now: Date = Date()) {
         schemaVersion = Self.currentSchemaVersion
         self.applicationVersion = applicationVersion
         transferID = plan.id
