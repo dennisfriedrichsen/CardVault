@@ -1186,6 +1186,7 @@ private struct FaultFixture {
                      localManifestBatchFiles: Int = 1,
                      overlapVerification: Bool = true,
                      prefetchSourceHash: Bool = true,
+                     deferCopyCommit: Bool = false,
                      now: (@Sendable () -> Date)? = nil) -> TransferCoordinator {
         // A small chunk keeps every fault landing mid-file while the fixture
         // stays small enough to run in a temporary directory. A local batch of
@@ -1196,6 +1197,7 @@ private struct FaultFixture {
                             tuning: TransferTuning(chunkBytes: 16_384,
                                                    overlapVerification: overlapVerification,
                                                    prefetchSourceHash: prefetchSourceHash,
+                                                   deferCopyCommit: deferCopyCommit,
                                                    networkManifestBatchFiles: networkManifestBatchFiles,
                                                    localManifestBatchFiles: localManifestBatchFiles),
                             now: now ?? { Date() })
@@ -1297,6 +1299,193 @@ private extension TransferManifest {
     func file(_ name: String) -> ManifestFile {
         files.first { $0.relativeSourcePath.hasSuffix(name) } ?? files[0]
     }
+}
+
+/// Committing each copy in the verification step while the next file writes
+/// (#116). The promises are the inline ones, held under a different schedule:
+/// `copied` means committed, a refused commit is a copy failure and not a
+/// mismatch, the per-file order is unchanged, and no write handle outlives the
+/// transfer however it ends.
+@Suite("Deferred copy commit")
+struct DeferredCommitTests {
+    @Test("Every copy is committed, dated, and verified")
+    func deferredTransferVerifies() async throws {
+        try await withFaultFixture(destinationCount: 2) { fixture in
+            let before = try await fixture.sourceSnapshot()
+            let outcome = try await fixture.coordinator(deferCopyCommit: true).execute(plan: fixture.plan)
+
+            #expect(outcome.state == .verified)
+            let manifest = try await fixture.manifest()
+            for index in 0..<2 {
+                for name in fixture.fileNames {
+                    let result = fixture.result(manifest, name, index: index)
+                    #expect(result.copyState == .copied)
+                    #expect(result.verification == .verified)
+                    #expect(result.timestamps?.modificationDate == .applied)
+                    #expect(try fixture.stagedContents(name, index: index) == fixture.contents(name))
+                }
+            }
+            #expect(openDescriptors(under: fixture.root) == 0)
+            try await fixture.expectSourceUnchanged(before)
+        }
+    }
+
+    @Test("A refused commit is a copy failure, recorded the same inline and deferred", arguments: [false, true])
+    func commitFailureIsACopyFailure(deferred: Bool) async throws {
+        try await withFaultFixture { fixture in
+            let injector = FaultInjector(rules: [
+                .init(.commit, pathContains: "Originals/DCIM/second.CR3", effect: .fail(.deviceFull))
+            ])
+            let outcome = try await fixture.coordinator(injector: injector, deferCopyCommit: deferred)
+                .execute(plan: fixture.plan)
+
+            #expect(outcome.state == .failed)
+            #expect(outcome.destinations[0].verifiedFiles == 2)
+            let manifest = try await fixture.manifest()
+            let second = fixture.result(manifest, "second.CR3")
+            // "The device would not accept the bytes", never "the bytes came back wrong".
+            #expect(second.copyState == .failed)
+            #expect(second.verification == .pending)
+            #expect(second.error?.contains("destinationFull") == true)
+            // Created by this copy and recorded in progress, so it is removed.
+            #expect(!FileManager.default.fileExists(atPath: fixture.stagedURL("second.CR3").path))
+            for name in ["first.CR3", "third.jpg"] {
+                #expect(fixture.result(manifest, name).verification == .verified)
+            }
+            #expect(openDescriptors(under: fixture.root) == 0)
+        }
+    }
+
+    @Test("Each file is still flushed, dated, sized, then read back", arguments: [false, true])
+    func perFileOrderIsUnchanged(deferred: Bool) async throws {
+        try await withFaultFixture { fixture in
+            let log = OperationLog()
+            let staged = "Originals/DCIM/first.CR3"
+            let injector = FaultInjector(rules: [
+                .init(.commit, pathContains: staged, effect: .interpose { await log.add("commit") }, repeats: true),
+                .init(.attributes, pathContains: staged, effect: .interpose { await log.add("attributes") }, repeats: true),
+                .init(.read, pathContains: staged, effect: .interpose { await log.add("read") }, repeats: true),
+            ])
+            let outcome = try await fixture.coordinator(injector: injector, deferCopyCommit: deferred)
+                .execute(plan: fixture.plan)
+
+            #expect(outcome.state == .verified)
+            // Commit, the dates, the size check, the read-back.
+            #expect(await log.entries == ["commit", "attributes", "attributes", "read"])
+        }
+    }
+
+    // MARK: - No write handle outlives the transfer
+
+    @Test("A failed backup leaves no write handle open")
+    func backupFailureClosesEverything() async throws {
+        try await withFaultFixture(destinationCount: 2) { fixture in
+            // The backup's second file refuses its first byte.
+            let injector = FaultInjector(rules: [
+                .init(.write, pathContains: "destination-1", after: 1, effect: .fail(.disconnected))
+            ])
+            let outcome = try await fixture.coordinator(injector: injector, deferCopyCommit: true)
+                .execute(plan: fixture.plan)
+
+            // A verified primary never covers for a failed backup.
+            #expect(outcome.state == .partiallySuccessful)
+            #expect(outcome.destinations[0].isVerified)
+            #expect(!outcome.destinations[1].isVerified)
+            #expect(openDescriptors(under: fixture.root) == 0)
+        }
+    }
+
+    @Test("A card pulled mid-transfer leaves no write handle open, and the committed copy recorded")
+    func cardDisconnectionClosesEverything() async throws {
+        try await withFaultFixture { fixture in
+            let injector = FaultInjector(rules: fixture.cardGone(after: "first.CR3"))
+            await #expect(throws: (any Error).self) {
+                try await fixture.coordinator(injector: injector, deferCopyCommit: true).execute(plan: fixture.plan)
+            }
+
+            let manifest = try await fixture.manifest()
+            // Committed before the transfer stopped, so recorded exactly as inline.
+            #expect(fixture.result(manifest, "first.CR3").copyState == .copied)
+            #expect(try fixture.stagedContents("first.CR3") == fixture.contents("first.CR3"))
+            #expect(openDescriptors(under: fixture.root) == 0)
+        }
+    }
+
+    @Test("A stop while a commit is handed over leaves no write handle open")
+    func cancellationClosesEverything() async throws {
+        try await withFaultFixture { fixture in
+            let before = try await fixture.sourceSnapshot()
+            let rendezvous = Rendezvous()
+            // Stops while the second file is being written, which is when the
+            // first file's commit is in the verification step's hands.
+            let injector = FaultInjector(rules: [
+                .init(.write, pathContains: "second.CR3", effect: .interpose { await rendezvous.arriveAndWait() })
+            ])
+            let coordinator = fixture.coordinator(injector: injector, deferCopyCommit: true)
+            let task = Task { try await coordinator.execute(plan: fixture.plan) }
+            await rendezvous.waitForArrival()
+            task.cancel()
+            await rendezvous.release()
+            await #expect(throws: CancellationError.self) { try await task.value }
+
+            #expect(openDescriptors(under: fixture.root) == 0)
+            let manifest = try await fixture.manifest()
+            #expect(manifest.state == .cancelled)
+            // Never verified, whatever the commit did.
+            #expect(fixture.noFileIsVerified(manifest))
+            try await fixture.expectSourceUnchanged(before)
+
+            let resumed = try await fixture.coordinator(deferCopyCommit: true)
+                .resume(plan: fixture.plan, manifestURL: fixture.manifestURL())
+            #expect(resumed.state == .verified)
+            for name in fixture.fileNames {
+                #expect(try fixture.stagedContents(name) == fixture.contents(name))
+            }
+            #expect(openDescriptors(under: fixture.root) == 0)
+        }
+    }
+}
+
+extension DeferredCommitTests {
+    /// The coordinator reaches `abandon` only when the transfer stops in the
+    /// instant between a copy returning and its handle being handed over, which
+    /// no rendezvous can place. So the contract is held here directly.
+    @Test("An abandoned copy is closed and left in place for recovery")
+    func abandonClosesAndKeeps() async throws {
+        try await withFaultFixture { fixture in
+            let fileSystem = LocalFileSystem()
+            let source = fixture.source.appending(path: "DCIM/first.CR3")
+            let target = fixture.root.appending(path: "abandoned/first.CR3")
+            let results = try await fileSystem.copyExclusiveDeferringCommit(
+                from: source, to: [target], expectedSize: fixture.fileByteCount)
+            let copy = try results[0].get()
+            #expect(openDescriptors(under: fixture.root) == 1)
+
+            await fileSystem.abandon(copy)
+            #expect(openDescriptors(under: fixture.root) == 0)
+            // Not removed: the record marks it in progress, and recovery decides.
+            #expect(FileManager.default.fileExists(atPath: target.path))
+        }
+    }
+}
+
+private actor OperationLog {
+    private(set) var entries: [String] = []
+    func add(_ entry: String) { entries.append(entry) }
+}
+
+/// Descriptors this process holds on anything under `root`. Each fixture has a
+/// root of its own, so suites running alongside cannot be counted by mistake.
+private func openDescriptors(under root: URL) -> Int {
+    let prefixes = Set([root.path, root.resolvingSymlinksInPath().path, "/private" + root.path])
+    var count = 0
+    for descriptor in 0..<getdtablesize() {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(descriptor, F_GETPATH, &buffer) != -1 else { continue }
+        let path = String(cString: buffer)
+        if prefixes.contains(where: { path.hasPrefix($0) }) { count += 1 }
+    }
+    return count
 }
 
 private func withFaultFixture(destinationCount: Int = 1, networkDestinations: Set<Int> = [],

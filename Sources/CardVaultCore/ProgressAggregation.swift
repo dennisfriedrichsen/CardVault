@@ -34,6 +34,13 @@ public struct TransferTuning: Sendable, Equatable {
     /// this it sits idle for every write, flush and date update. The hash is
     /// the same read it always was; only when it happens changes.
     public var prefetchSourceHash: Bool
+    /// Hands each copy's still-open write handle to the verification step,
+    /// which commits and closes it while the next file is written. On a share
+    /// `close()` is the commit, and on a slow pool it otherwise holds up the
+    /// next copy (#116). Takes effect only with `overlapVerification`, since
+    /// without it nothing runs alongside the commit. Order per file is
+    /// unchanged: flush, size check, read-back.
+    public var deferCopyCommit: Bool
     /// Most files a network destination's manifest may fall behind by. Every
     /// manifest save on a network mount is a run of synchronous round trips to
     /// the server, so a network record is written once per batch of files
@@ -60,6 +67,7 @@ public struct TransferTuning: Sendable, Equatable {
                 separateDeviceConcurrency: Int = 2,
                 overlapVerification: Bool = true,
                 prefetchSourceHash: Bool = true,
+                deferCopyCommit: Bool = false,
                 networkManifestBatchFiles: Int = 16,
                 networkManifestBatchBytes: Int64 = 512 * 1_048_576,
                 localManifestBatchFiles: Int = 64,
@@ -72,6 +80,7 @@ public struct TransferTuning: Sendable, Equatable {
         self.separateDeviceConcurrency = max(1, separateDeviceConcurrency)
         self.overlapVerification = overlapVerification
         self.prefetchSourceHash = prefetchSourceHash
+        self.deferCopyCommit = deferCopyCommit
         self.networkManifestBatchFiles = max(1, networkManifestBatchFiles)
         self.networkManifestBatchBytes = max(1, networkManifestBatchBytes)
         self.localManifestBatchFiles = max(1, localManifestBatchFiles)

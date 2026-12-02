@@ -1,7 +1,13 @@
 import CryptoKit
 import Foundation
 
-public enum FileSystemOperation: String, Sendable { case read, write, createDirectory, remove, move, attributes }
+public enum FileSystemOperation: String, Sendable {
+    case read, write, createDirectory, remove, move, attributes
+    /// Flushing and closing a copy whose bytes are all written: the moment a
+    /// share's server is asked to make them durable, and where a full or
+    /// vanished device can still refuse them.
+    case commit
+}
 
 /// Why an injected fault stopped an operation. Each kind names a failure the
 /// hardware really produces, so a test reproduces a situation rather than a
@@ -190,6 +196,11 @@ public actor LocalFileSystem {
 
     public func fileSize(_ url: URL) async throws -> Int64 {
         try await injector?.check(.attributes, url: url)
+        // Resource values are cached per URL instance. The size check after a
+        // copy is only worth anything if it asks the file system, so an answer
+        // cached while a partial file was at this path must not be the one read.
+        var url = url
+        url.removeAllCachedResourceValues()
         let values = try url.resourceValues(forKeys: [.fileSizeKey])
         return Int64(values.fileSize ?? 0)
     }
@@ -231,6 +242,18 @@ public actor LocalFileSystem {
         digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    /// A copy whose bytes are all written and whose handle is still open, handed
+    /// from the copy to the verification step to commit. Ownership moves with
+    /// it: exactly one holder at a time, and that holder must pass it to
+    /// `commit` or `abandon`, which is why this is unchecked rather than shared.
+    public struct UncommittedCopy: @unchecked Sendable {
+        public let url: URL
+        fileprivate let handle: FileHandle
+        fileprivate let written: Int64
+        fileprivate let expectedSize: Int64
+        fileprivate let source: URL
+    }
+
     /// One destination of a fanned-out copy, open for writing. The file was
     /// created by this copy, which is what makes removing it on failure safe.
     private struct OpenCopy {
@@ -256,10 +279,76 @@ public actor LocalFileSystem {
     public func copyExclusive(from source: URL, to destinations: [URL], expectedSize: Int64,
                               expectedChecksum: String? = nil,
                               onBytes: ByteHandler? = nil) async throws -> [String?] {
+        let results = try await fanOutCopy(from: source, to: destinations, expectedSize: expectedSize,
+                                           expectedChecksum: expectedChecksum, deferCommit: false, onBytes: onBytes)
+        return results.map { if case .failure(let reason) = $0 { reason.description } else { nil } }
+    }
+
+    /// `copyExclusive` without the commit: each copy that was fully written
+    /// comes back still open, for `commit` to flush, close and size-check
+    /// later. Everything up to that point is identical, including discarding
+    /// every copy when the source reads back differently from its hash.
+    public func copyExclusiveDeferringCommit(from source: URL, to destinations: [URL], expectedSize: Int64,
+                                             expectedChecksum: String? = nil,
+                                             onBytes: ByteHandler? = nil) async throws
+        -> [Result<UncommittedCopy, CopyFailure>] {
+        try await fanOutCopy(from: source, to: destinations, expectedSize: expectedSize,
+                             expectedChecksum: expectedChecksum, deferCommit: true, onBytes: onBytes)
+            .map { $0.map { $0! } }
+    }
+
+    /// Why one destination's copy did not happen, already in the words the
+    /// manifest records.
+    public struct CopyFailure: Error, Sendable, CustomStringConvertible {
+        public let description: String
+    }
+
+    /// Flushes, closes and size-checks a copy handed over by
+    /// `copyExclusiveDeferringCommit`. Returns nil once the device has accepted
+    /// the bytes, and otherwise why not, with the partial file removed: it was
+    /// created by this copy, and the record still marks it in progress.
+    ///
+    /// Never cancellable, and never checks for a stop. A handle has to be
+    /// closed on every way out, a stop included, and a commit already under way
+    /// is the device's to finish.
+    public func commit(_ copy: UncommittedCopy) async -> String? {
+        do {
+            try await injector?.check(.commit, url: copy.url)
+            try copy.handle.synchronize()
+            try copy.handle.close()
+            guard copy.written == copy.expectedSize else {
+                throw FileSystemError.shortWrite(copy.url.lastPathComponent, bytesWritten: copy.written)
+            }
+            return nil
+        } catch {
+            try? copy.handle.close()
+            try? fileManager.removeItem(at: copy.url)
+            return Self.describe(error, copying: copy.source, expectedSize: copy.expectedSize)
+        }
+    }
+
+    /// Closes a handed-over copy that will never be committed, because the
+    /// transfer stopped before its turn came. The file is left where it is:
+    /// the record marks it in progress, which is what lets recovery remove and
+    /// re-copy it, and nothing here can say whether its bytes reached the device.
+    public func abandon(_ copy: UncommittedCopy) {
+        try? copy.handle.close()
+    }
+
+    private func fanOutCopy(from source: URL, to destinations: [URL], expectedSize: Int64,
+                            expectedChecksum: String?, deferCommit: Bool,
+                            onBytes: ByteHandler?) async throws -> [Result<UncommittedCopy?, CopyFailure>] {
         var failures = [String?](repeating: nil, count: destinations.count)
+        var handedOff = [UncommittedCopy?](repeating: nil, count: destinations.count)
+        func results() -> [Result<UncommittedCopy?, CopyFailure>] {
+            zip(failures, handedOff).map { failure, open in
+                failure.map { .failure(CopyFailure(description: $0)) } ?? .success(open)
+            }
+        }
         let readFault: InjectedFault?
         do { readFault = try await injector?.check(.read, url: source) ?? nil } catch {
-            return failures.map { _ in Self.describe(error, copying: source, expectedSize: expectedSize) }
+            failures = failures.map { _ in Self.describe(error, copying: source, expectedSize: expectedSize) }
+            return results()
         }
         var outputs: [OpenCopy] = []
         for (slot, destination) in destinations.enumerated() {
@@ -291,7 +380,7 @@ public actor LocalFileSystem {
             failures[output.slot] = Self.describe(error, copying: source, expectedSize: expectedSize)
         }
 
-        guard !outputs.isEmpty else { return failures }
+        guard !outputs.isEmpty else { return results() }
         var hash = SHA256()
         var bytesRead: Int64 = 0
         var sourceFailure: Error?
@@ -344,7 +433,14 @@ public actor LocalFileSystem {
         }
         for output in outputs {
             if let sourceFailure { discard(output, because: sourceFailure); continue }
+            if deferCommit {
+                handedOff[output.slot] = UncommittedCopy(url: output.url, handle: output.handle,
+                                                         written: output.written, expectedSize: expectedSize,
+                                                         source: source)
+                continue
+            }
             do {
+                try await injector?.check(.commit, url: output.url)
                 try output.handle.synchronize()
                 try output.handle.close()
                 guard output.written == expectedSize else {
@@ -354,7 +450,7 @@ public actor LocalFileSystem {
                 discard(output, because: error)
             }
         }
-        return failures
+        return results()
     }
 
     /// Verification must read a copy back from the thing that stores it. A page

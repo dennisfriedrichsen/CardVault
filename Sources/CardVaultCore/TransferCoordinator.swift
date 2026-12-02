@@ -406,6 +406,11 @@ public actor TransferCoordinator {
         }
         var conflicts: [DestinationConflict] = []
         var inFlight: InFlightVerification?
+        // Copies written but not yet committed, between the copy that wrote them
+        // and the verification step that takes them over. Held here so a failure
+        // in that gap still closes them.
+        var uncommitted: [(destinationID: UUID, copy: LocalFileSystem.UncommittedCopy)] = []
+        let deferring = overlapping && tuning.deferCopyCommit
         var prefetch: SourceHashPrefetch?
         var copyPublished = false
         // Its own actor, so the next file's hash is not queued behind this
@@ -519,16 +524,34 @@ public actor TransferCoordinator {
                     // Every copy about to start is recorded as in progress before its
                     // first byte lands, so recovery may remove any of them.
                     try await checkpoint(manifest, fileIndex: index, locations: locations, .beforeCopy)
-                    let failures = try await fileSystem.copyExclusive(
-                        from: source, to: pending.map(\.url), expectedSize: file.byteCount,
-                        expectedChecksum: manifest.files[index].sourceChecksum, onBytes: onBytes)
-                    for ((location, _), failure) in zip(pending, failures) {
-                        if let failure {
-                            manifest.files[index].destinations[location.destination.id]?.copyState = .failed
-                            manifest.files[index].destinations[location.destination.id]?.error = failure
-                        } else {
-                            manifest.files[index].destinations[location.destination.id]?.copyState = .copied
-                            await applyTimestamps(&manifest, fileIndex: index, location: location)
+                    if deferring {
+                        // Still `copying` in the record: `copied` means committed,
+                        // and that happens in the verification step, which also
+                        // carries the dates over once the commit is in.
+                        let results = try await fileSystem.copyExclusiveDeferringCommit(
+                            from: source, to: pending.map(\.url), expectedSize: file.byteCount,
+                            expectedChecksum: manifest.files[index].sourceChecksum, onBytes: onBytes)
+                        for ((location, _), result) in zip(pending, results) {
+                            switch result {
+                            case .success(let copy):
+                                uncommitted.append((location.destination.id, copy))
+                            case .failure(let failure):
+                                manifest.files[index].destinations[location.destination.id]?.copyState = .failed
+                                manifest.files[index].destinations[location.destination.id]?.error = failure.description
+                            }
+                        }
+                    } else {
+                        let failures = try await fileSystem.copyExclusive(
+                            from: source, to: pending.map(\.url), expectedSize: file.byteCount,
+                            expectedChecksum: manifest.files[index].sourceChecksum, onBytes: onBytes)
+                        for ((location, _), failure) in zip(pending, failures) {
+                            if let failure {
+                                manifest.files[index].destinations[location.destination.id]?.copyState = .failed
+                                manifest.files[index].destinations[location.destination.id]?.error = failure
+                            } else {
+                                manifest.files[index].destinations[location.destination.id]?.copyState = .copied
+                                await applyTimestamps(&manifest, fileIndex: index, location: location)
+                            }
                         }
                     }
                     try await checkpoint(manifest, fileIndex: index, locations: locations, .afterCopy)
@@ -547,21 +570,31 @@ public actor TransferCoordinator {
                 // pauses the transfer before verification, so once there is one no
                 // further read-back starts.
                 if overlapping {
-                    try await settle(&inFlight)
-                    if conflicts.isEmpty {
-                        inFlight = await startVerification(fileIndex: index, manifest: &manifest, locations: locations)
+                    try await settle(&inFlight, manifest: &manifest, locations: locations)
+                    // A paused transfer reads nothing back, but a copy already
+                    // written is still committed: its handle has to be closed,
+                    // and its bytes are kept for the resume.
+                    let handoff = uncommitted
+                    uncommitted = []
+                    if conflicts.isEmpty || !handoff.isEmpty {
+                        inFlight = await startVerification(fileIndex: index, manifest: &manifest, locations: locations,
+                                                           committing: handoff, readBack: conflicts.isEmpty)
                     }
                 }
             }
             if !copyPublished { await flushPhase(.copying, currentRelativePath: .some(nil)) }
-            try await settle(&inFlight)
+            try await settle(&inFlight, manifest: &manifest, locations: locations)
         } catch {
             // A read-back still in flight is stopped and dropped: nothing read
-            // back alongside a copy that failed is recorded.
+            // back alongside a copy that failed is recorded. Waited for, because
+            // it holds handed-over copies and closes each one on its way out.
             if let inFlight {
                 inFlight.task.cancel()
-                _ = await inFlight.task.value
+                Self.recordCommits(await inFlight.task.value, fileIndex: inFlight.fileIndex, manifest: &manifest)
             }
+            // Never handed over, so never committed. Still `copying` in the
+            // record, which is what lets recovery re-copy them.
+            for (_, copy) in uncommitted { await fileSystem.abandon(copy) }
             // Waited for, not just cancelled: no read of the card may still be
             // running once the transfer has said it stopped.
             if let prefetch {
@@ -661,23 +694,62 @@ public actor TransferCoordinator {
     private struct VerificationJob: Sendable {
         let destinationID: UUID
         let url: URL
+        /// A copy to commit before it is read back, when the copy handed its
+        /// handle over rather than committing it itself.
+        var uncommitted: LocalFileSystem.UncommittedCopy? = nil
+        /// The source's dates, carried onto a handed-over copy once it is
+        /// committed and before it is read back: the same order as inline,
+        /// and the date write's round trip leaves the copy path with it.
+        var dates: DatesToApply? = nil
+        var readBack = true
+    }
+
+    private struct DatesToApply: Sendable {
+        let creation: Date?
+        let modification: Date?
+        let creationSupported: Bool
+        let tolerance: TimeInterval
     }
 
     private struct VerificationOutcomeRecord: Sendable {
         let destinationID: UUID
         let checksum: String?
         let error: String?
+        /// True when this job committed a handed-over copy, so the record also
+        /// settles the copy itself.
+        var committed = false
+        /// Why the device would not accept the bytes. A different fact from a
+        /// digest that came back wrong, and recorded as a copy failure.
+        var commitFailure: String? = nil
+        var timestamps: TimestampOutcome? = nil
     }
 
     private struct InFlightVerification {
         let fileIndex: Int
         let task: Task<[VerificationOutcomeRecord], Never>
+        /// False for a commit-only step, which leaves the file's read-back for later.
+        var readBack = true
     }
 
-    private func startVerification(fileIndex: Int, manifest: inout TransferManifest,
-                                   locations: [Location]) async -> InFlightVerification {
-        await beginFile(manifest.files[fileIndex].relativeSourcePath, .verifying)
-        let jobs = await verificationJobs(fileIndex: fileIndex, manifest: &manifest, locations: locations)
+    private func startVerification(fileIndex: Int, manifest: inout TransferManifest, locations: [Location],
+                                   committing: [(destinationID: UUID, copy: LocalFileSystem.UncommittedCopy)] = [],
+                                   readBack: Bool = true) async -> InFlightVerification {
+        var jobs: [VerificationJob] = []
+        if readBack {
+            await beginFile(manifest.files[fileIndex].relativeSourcePath, .verifying)
+            jobs = await verificationJobs(fileIndex: fileIndex, manifest: &manifest, locations: locations,
+                                          committing: Set(committing.map(\.destinationID)))
+        }
+        let file = manifest.files[fileIndex]
+        for (destinationID, copy) in committing {
+            let location = locations.first { $0.destination.id == destinationID }
+            let dates = location.map {
+                DatesToApply(creation: file.creationDate, modification: file.modificationDate,
+                             creationSupported: $0.creationDatesSupported, tolerance: $0.timestampTolerance)
+            }
+            jobs.append(.init(destinationID: destinationID, url: copy.url, uncommitted: copy,
+                              dates: dates, readBack: readBack))
+        }
         let expectedSize = manifest.files[fileIndex].byteCount
         let limit = verificationConcurrency(locations: locations)
         let readers = verificationReaders
@@ -687,10 +759,11 @@ public actor TransferCoordinator {
             await Self.checksums(for: jobs, expectedSize: expectedSize, limit: limit,
                                  readers: readers, fallback: fallback, onBytes: onBytes)
         }
-        return InFlightVerification(fileIndex: fileIndex, task: task)
+        return InFlightVerification(fileIndex: fileIndex, task: task, readBack: readBack)
     }
 
-    private func settle(_ inFlight: inout InFlightVerification?) async throws {
+    private func settle(_ inFlight: inout InFlightVerification?, manifest: inout TransferManifest,
+                        locations: [Location]) async throws {
         guard let current = inFlight else { return }
         let records = await withTaskCancellationHandler {
             await current.task.value
@@ -698,11 +771,33 @@ public actor TransferCoordinator {
             current.task.cancel()
         }
         inFlight = nil
+        // Copy facts first, before a stop is honoured: a commit is never
+        // cancelled, so one that returned really did land, and a stopped
+        // transfer's record should say so exactly as an inline copy's would.
+        Self.recordCommits(records, fileIndex: current.fileIndex, manifest: &manifest)
         // A read cut short by cancellation reports an error, not a mismatch,
         // and must not be kept as either.
         try Task.checkCancellation()
-        readBackDuringCopy[current.fileIndex] = records
+        guard current.readBack else { return }
+        readBackDuringCopy[current.fileIndex] = records.filter { $0.commitFailure == nil }
         await completeFile(.verifying)
+    }
+
+    /// A paused transfer claims nothing verified, but a committed copy is
+    /// copied, and its dates belong on it, whatever becomes of the read-back.
+    private static func recordCommits(_ records: [VerificationOutcomeRecord], fileIndex: Int,
+                                      manifest: inout TransferManifest) {
+        for record in records where record.committed {
+            if let failure = record.commitFailure {
+                manifest.files[fileIndex].destinations[record.destinationID]?.copyState = .failed
+                manifest.files[fileIndex].destinations[record.destinationID]?.error = failure
+            } else {
+                manifest.files[fileIndex].destinations[record.destinationID]?.copyState = .copied
+                if let timestamps = record.timestamps {
+                    manifest.files[fileIndex].destinations[record.destinationID]?.timestamps = timestamps
+                }
+            }
+        }
     }
 
     private func verify(plan: TransferPlan, manifest: inout TransferManifest, locations: [Location]) async throws {
@@ -732,10 +827,11 @@ public actor TransferCoordinator {
     }
 
     private func verificationJobs(fileIndex index: Int, manifest: inout TransferManifest,
-                                  locations: [Location]) async -> [VerificationJob] {
+                                  locations: [Location], committing: Set<UUID> = []) async -> [VerificationJob] {
         let file = manifest.files[index]
         var jobs: [VerificationJob] = []
-        for location in locations {
+        // A copy being committed in the same step is read back by that job.
+        for location in locations where !committing.contains(location.destination.id) {
             // `.copied` and `.skipped` both mean bytes CardVault stands
             // behind are supposed to be at this path, and both are read
             // back here. A `.skipped` file recorded by an earlier run is
@@ -839,13 +935,38 @@ public actor TransferCoordinator {
 
     private static func checksum(job: VerificationJob, expectedSize: Int64, reader: LocalFileSystem,
                                  onBytes: @escaping LocalFileSystem.ByteHandler) async -> VerificationOutcomeRecord {
+        let committed = job.uncommitted != nil
+        // Commit first, before anything that can be cancelled: the handle is
+        // closed on every way out. Flush, then size, then read back, as inline.
+        if let copy = job.uncommitted, let failure = await reader.commit(copy) {
+            return .init(destinationID: job.destinationID, checksum: nil, error: nil,
+                         committed: true, commitFailure: failure)
+        }
+        var timestamps: TimestampOutcome?
+        if let dates = job.dates {
+            // Never fails the copy, exactly as inline: a date is not content.
+            do {
+                timestamps = try await reader.applyTimestamps(
+                    to: job.url, creationDate: dates.creation, modificationDate: dates.modification,
+                    creationDatesSupported: dates.creationSupported, tolerance: dates.tolerance)
+            } catch {
+                timestamps = TimestampOutcome(creationDate: .failed, modificationDate: .failed,
+                                              error: String(describing: error))
+            }
+        }
+        guard job.readBack else {
+            return .init(destinationID: job.destinationID, checksum: nil, error: nil, committed: committed,
+                         timestamps: timestamps)
+        }
         do {
             let size = try await reader.fileSize(job.url)
             guard size == expectedSize else { throw FileSystemError.unexpectedEndOfFile(job.url.lastPathComponent) }
             let checksum = try await reader.checksum(job.url, expectedSize: expectedSize, onBytes: onBytes)
-            return .init(destinationID: job.destinationID, checksum: checksum, error: nil)
+            return .init(destinationID: job.destinationID, checksum: checksum, error: nil, committed: committed,
+                         timestamps: timestamps)
         } catch {
-            return .init(destinationID: job.destinationID, checksum: nil, error: String(describing: error))
+            return .init(destinationID: job.destinationID, checksum: nil, error: String(describing: error),
+                         committed: committed, timestamps: timestamps)
         }
     }
 

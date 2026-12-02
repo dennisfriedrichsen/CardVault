@@ -124,7 +124,12 @@ struct ProgressBenchmark {
         while skipped < skipBytes, let first = all.first { skipped += first.byteCount; all.removeFirst() }
         // `CARDVAULT_BENCH_COMPARE=prefetch` compares hashing the next file while
         // this one is written against hashing it only once this one is done.
-        let shapes: [(String, TransferTuning)] = env["CARDVAULT_BENCH_COMPARE"] == "prefetch" ? [
+        // `CARDVAULT_BENCH_COMPARE=defer` compares committing each copy inline
+        // against committing it while the next file writes (#116).
+        let shapes: [(String, TransferTuning)] = env["CARDVAULT_BENCH_COMPARE"] == "defer" ? [
+            ("inline-commit", TransferTuning(deferCopyCommit: false)),
+            ("deferred-commit", TransferTuning(deferCopyCommit: true)),
+        ] : env["CARDVAULT_BENCH_COMPARE"] == "prefetch" ? [
             ("no-prefetch", TransferTuning(prefetchSourceHash: false)),
             ("prefetch", TransferTuning(prefetchSourceHash: true)),
         ] : [
@@ -311,6 +316,93 @@ extension ProgressBenchmark {
         for (label, values) in elapsedBySetting.sorted(by: { $0.key < $1.key }) {
             let spread = (values.max()! - values.min()!) / max(median(values), 0.001) * 100
             print("BENCH network-cache-hint spread setting=\(label) "
+                  + "runs=\(values.map { String(format: "%.1f", $0) }.joined(separator: ",")) "
+                  + "spread=\(String(format: "%.0f", spread))%")
+        }
+    }
+}
+extension ProgressBenchmark {
+    /// Committing each copy inline against handing the open handle to the
+    /// verification step (#116). Alternates which setting goes first each round
+    /// and reports medians, for the reason `measureNetworkCacheHint` gives.
+    ///
+    /// `CARDVAULT_BENCH_SHAPE=network-only` (default) copies to the share alone,
+    /// the shape #88's harness measured; `backup` adds a local primary.
+    ///
+    ///     CARDVAULT_BENCH_NETWORK_DESTINATION=/Volumes/share \
+    ///       swift test --disable-sandbox -Xswiftc -DCARDVAULT_BENCHMARK \
+    ///       --filter ProgressBenchmark/measureDeferredCommit
+    @Test("Measure committing each copy while the next one writes",
+          .enabled(if: ProcessInfo.processInfo.environment["CARDVAULT_BENCH_NETWORK_DESTINATION"] != nil))
+    func measureDeferredCommit() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let share = URL(filePath: env["CARDVAULT_BENCH_NETWORK_DESTINATION"] ?? "", directoryHint: .isDirectory)
+        let rounds = Int(env["CARDVAULT_BENCH_ROUNDS"] ?? "") ?? 3
+        let fileCount = Int(env["CARDVAULT_BENCH_FILES"] ?? "") ?? 32
+        let withLocal = env["CARDVAULT_BENCH_SHAPE"] == "backup"
+        let root = FileManager.default.temporaryDirectory.appending(path: "CardVaultBench-\(UUID().uuidString)")
+        let remote = share.appending(path: "CardVaultBench-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appending(path: "source/DCIM"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appending(path: "primary"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: remote)
+        }
+        for index in 0..<fileCount {
+            try Data(repeating: UInt8(index), count: 6 * 1_048_576)
+                .write(to: root.appending(path: "source/DCIM/IMG_\(index).CR3"))
+        }
+        let files = try SourceScanner().scan(root: root.appending(path: "source"), mode: .preserveCard).files
+        var destinations = [DestinationPlan(label: "Backup", rootPath: remote.path,
+                                            volume: VolumeIdentity(displayName: "share", isLocal: false))]
+        if withLocal {
+            destinations.insert(DestinationPlan(label: "Primary", rootPath: root.appending(path: "primary").path,
+                                                volume: VolumeIdentity(displayName: "primary",
+                                                                       physicalStoreIdentifier: "disk0")), at: 0)
+        }
+        let plan = TransferPlan(name: "Bench", mode: .preserveCard, sourceRootPath: root.appending(path: "source").path,
+                                sourceVolume: VolumeIdentity(displayName: "CARD", isRemovable: true),
+                                files: files, destinations: destinations)
+        let settings: [(String, Bool)] = [("inline", false), ("deferred", true)]
+        var elapsedBySetting: [String: [TimeInterval]] = [:]
+        for round in 0..<rounds {
+            for (label, deferring) in round % 2 == 0 ? settings : settings.reversed() {
+                for destination in [root.appending(path: "primary"), remote] {
+                    for item in try FileManager.default.contentsOfDirectory(at: destination,
+                                                                           includingPropertiesForKeys: nil) {
+                        try FileManager.default.removeItem(at: item)
+                    }
+                }
+                let coordinator = TransferCoordinator(tuning: TransferTuning(deferCopyCommit: deferring))
+                let start = Date()
+                let outcome = try await coordinator.execute(plan: plan)
+                let elapsed = Date().timeIntervalSince(start)
+                if outcome.state != .verified, let url = outcome.destinations.first?.manifestURL,
+                   let manifest = try? await ManifestStore().load(from: url) {
+                    print("BENCH   not verified: \(manifest.errors.prefix(2)) "
+                          + "\(manifest.files.first?.destinations.values.first.map { "\($0.copyState) \($0.verification) \($0.error ?? "")" } ?? "")")
+                }
+                #expect(outcome.state == .verified)
+                elapsedBySetting[label, default: []].append(elapsed)
+                print("BENCH deferred-commit shape=\(withLocal ? "backup" : "network-only") round=\(round + 1) "
+                      + "setting=\(label) elapsed=\(String(format: "%.1f", elapsed))s "
+                      + "payload=\(String(format: "%.1f", Double(plan.totalBytes) / 1_048_576 / elapsed))MiBps")
+            }
+        }
+        func median(_ values: [TimeInterval]) -> TimeInterval {
+            let sorted = values.sorted()
+            return sorted.isEmpty ? 0 : sorted[sorted.count / 2]
+        }
+        let inline = median(elapsedBySetting["inline"] ?? [])
+        let deferred = median(elapsedBySetting["deferred"] ?? [])
+        print("BENCH deferred-commit SUMMARY share=\(share.lastPathComponent) shape=\(withLocal ? "backup" : "network-only") "
+              + "rounds=\(rounds) files=\(files.count) inline_median=\(String(format: "%.1f", inline))s "
+              + "deferred_median=\(String(format: "%.1f", deferred))s "
+              + "delta=\(String(format: "%+.1f", (deferred - inline) / max(inline, 0.001) * 100))%")
+        for (label, values) in elapsedBySetting.sorted(by: { $0.key < $1.key }) {
+            let spread = (values.max()! - values.min()!) / max(median(values), 0.001) * 100
+            print("BENCH deferred-commit spread setting=\(label) "
                   + "runs=\(values.map { String(format: "%.1f", $0) }.joined(separator: ",")) "
                   + "spread=\(String(format: "%.0f", spread))%")
         }
