@@ -33,7 +33,7 @@ The run should record these, not be failed for them:
 
 - **Disk images look independent.** Disk Arbitration reports each mounted disk image as its own
   external whole disk, so two images on the internal SSD produce no `same-device` warning. That's
-  why the device rows (C) use real drives only. C7 records the behavior so it can become an issue.
+  why the device rows (C) use real drives only. C7 records the behavior (#121).
 - **A stalled NFS hard mount** blocks inside the kernel, and Stop can't interrupt it until the mount
   recovers (`network-destinations.md`, "Not covered"). E9 records what the screen shows.
 - **SMB has seen less than NFS.** The `._` sidecar behavior and the `same-server` warning were
@@ -182,7 +182,7 @@ For each step: run a Preserve Card transfer from the exFAT card, then run `compa
 pools. Confirm the wording says only that one server answers for both, not that they share disks.
 
 **C7. Two disk images on the internal SSD** (`CVT_APFS` and `CVT_HFS`). Record whether any
-independence warning appears. The known gap above predicts none.
+independence warning appears. The known gap above (#121) predicts none.
 
 ## D. Modes
 
