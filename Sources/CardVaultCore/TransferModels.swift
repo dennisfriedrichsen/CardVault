@@ -204,6 +204,24 @@ public struct TransferPlan: Codable, Sendable {
 public enum CopyState: String, Codable, Sendable { case pending, copying, copied, skipped, conflicted, failed }
 public enum VerificationResult: String, Codable, Sendable { case pending, verified, mismatch, failed }
 
+/// Where a network copy's read-back was answered from. A digest only proves
+/// what the reader was handed: one served from this Mac's page cache proves the
+/// client holds the right bytes, not that the server does. `F_NOCACHE` on the
+/// write is meant to leave nothing cached, but it is a hint whose success the
+/// kernel never reports, so each read-back measures it rather than assuming it.
+public enum NetworkReadBack: String, Codable, Sendable {
+    /// Nothing of the copy was resident, so every byte came from the server.
+    case server
+    /// Some of it was resident; the cached pages were dropped and none remained.
+    case serverAfterEviction
+    /// Pages were still resident after asking for them to be dropped, so part of
+    /// the read-back was answered from memory. The digest matched what the
+    /// client returned and nothing more.
+    case clientMemory
+    /// Residency could not be measured. Says nothing either way.
+    case unmeasured
+}
+
 public struct DestinationFileResult: Codable, Hashable, Sendable {
     public var copyState: CopyState
     public var verification: VerificationResult
@@ -217,16 +235,22 @@ public struct DestinationFileResult: Codable, Hashable, Sendable {
     /// Kept separate from `verification` because a date is not content: this
     /// never changes whether the copy is verified.
     public var timestamps: TimestampOutcome?
+    /// How the read-back behind `destinationChecksum` was served, for a network
+    /// destination. Nil for a local one, where the write-side hint is covered by
+    /// its own test, and in manifests written before this was measured.
+    public var networkReadBack: NetworkReadBack?
 
     public init(copyState: CopyState = .pending, verification: VerificationResult = .pending,
                 destinationChecksum: String? = nil, error: String? = nil,
                 conflict: ConflictClassification? = nil,
-                timestamps: TimestampOutcome? = nil) {
+                timestamps: TimestampOutcome? = nil,
+                networkReadBack: NetworkReadBack? = nil) {
         self.copyState = copyState
         self.verification = verification
         self.destinationChecksum = destinationChecksum
         self.error = error
         self.conflict = conflict
         self.timestamps = timestamps
+        self.networkReadBack = networkReadBack
     }
 }

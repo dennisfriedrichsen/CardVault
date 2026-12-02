@@ -48,6 +48,7 @@ Each state links its light capture; the dark capture is the same name with
 | `finalizing` | [png](ui-states/finalizing-light.png) | `hourglass` | in progress | Finalizing the verified transfer. |
 | `verified` | [png](ui-states/verified-light.png) | `checkmark.seal.fill` | success | Transfer fully verified. Safe to eject… |
 | `verifiedNetworkOnly` | not yet captured | `externaldrive.badge.checkmark` | success | Transfer fully verified on network storage… not on a disk attached to this Mac… |
+| `verifiedFromClientMemory` | not yet captured | `exclamationmark.shield.fill` | attention | Every copy matched the source, but some were read back from this Mac's memory rather than the server… |
 | `primaryVerifiedBackupIncomplete` | [png](ui-states/primaryVerifiedBackupIncomplete-light.png) | `externaldrive.badge.exclamationmark` | attention | Primary verified. Backup incomplete… |
 | `conflictPaused` | [png](ui-states/conflictPaused-light.png) | `hand.raised.fill` | attention | Paused. *n* files need a decision… |
 | `interrupted` | [png](ui-states/interrupted-light.png) | `bolt.horizontal.circle.fill` | attention | Transfer interrupted… can be resumed. |
@@ -57,6 +58,9 @@ Each state links its light capture; the dark capture is the same name with
 | `safeToEject` | [png](ui-states/safeToEject-light.png) | `eject.fill` | success | Safe to eject. Safe to eject does not mean safe to erase. |
 | `ejected` | [png](ui-states/ejected-light.png) | `eject.circle.fill` | success | Card ejected. Ready for the next transfer… |
 
+> `verifiedFromClientMemory` (#111) has no reference capture yet either. Its title is the longest
+> of any finished state and is the one to check for wrapping first.
+>
 > `verifiedNetworkOnly` arrived with network destinations and has no reference capture yet. Its
 > fixture exists and its wording is asserted, so nothing about it is unspecified; what is missing
 > is the evidence for a layout conclusion, and that is due with the next capture rather than

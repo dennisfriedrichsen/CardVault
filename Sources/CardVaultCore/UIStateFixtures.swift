@@ -79,6 +79,14 @@ extension UIStateFixture {
                         backupName: networkBackupVolume.displayName,
                         copyProgress: copyCompleteProgress, verificationProgress: verifiedProgress,
                         outcome: networkVerifiedOutcome)
+        // The same two shares, on a mount where neither the write hint nor eviction
+        // kept the read-back off this Mac's memory for some of the backup's files.
+        case .verifiedFromClientMemory:
+            return base(state, preflight: networkOnlyPreflight,
+                        destinationName: networkPrimaryVolume.displayName,
+                        backupName: networkBackupVolume.displayName,
+                        copyProgress: copyCompleteProgress, verificationProgress: verifiedProgress,
+                        outcome: clientMemoryOutcome)
         case .primaryVerifiedBackupIncomplete:
             return base(state, copyProgress: copyCompleteProgress, verificationProgress: verifiedProgress,
                         outcome: partialOutcome)
@@ -341,6 +349,20 @@ extension UIStateFixture {
                        DestinationOutcome(id: backupDestinationID, label: "Backup", verifiedFiles: 13,
                                           failedFiles: 0, finalURL: networkBackupURL,
                                           manifestURL: TransferLayout.manifestURL(inStaging: networkBackupURL))],
+        safeToEject: true, timings: finishedTimings)
+
+    /// Verified and finalised on both shares, with three of the backup's read-backs
+    /// answered from memory. Still `.verified`: the digests matched, and what the
+    /// state adds is how far that match reaches.
+    static let clientMemoryOutcome = TransferOutcome(
+        transferID: transferID, state: .verified,
+        destinations: [DestinationOutcome(id: primaryDestinationID, label: "Primary", verifiedFiles: 13,
+                                          failedFiles: 0, finalURL: networkPrimaryURL,
+                                          manifestURL: TransferLayout.manifestURL(inStaging: networkPrimaryURL)),
+                       DestinationOutcome(id: backupDestinationID, label: "Backup", verifiedFiles: 13,
+                                          failedFiles: 0, finalURL: networkBackupURL,
+                                          manifestURL: TransferLayout.manifestURL(inStaging: networkBackupURL),
+                                          readBackFromMemoryFiles: 3)],
         safeToEject: true, timings: finishedTimings)
 
     /// A verified primary never masks a failed backup, so the fixture keeps both

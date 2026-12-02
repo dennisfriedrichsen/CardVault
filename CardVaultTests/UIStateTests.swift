@@ -104,6 +104,26 @@ struct UIStatePresentationTests {
         #expect(StatusPresentation.for(.verified).title != presentation.title)
     }
 
+    /// A digest matched against this Mac's memory says nothing about the server, so the
+    /// state must not read as the green "fully verified" one — and since the card really
+    /// was read in full, it must still say the card can come out, and not that it can go.
+    @Test("A match against this Mac's memory is qualified, not celebrated")
+    func clientMemoryStateIsQualified() {
+        let presentation = StatusPresentation.for(.verifiedFromClientMemory)
+        #expect(presentation.tone == .attention)
+        #expect(!presentation.title.localizedCaseInsensitiveContains("fully verified"))
+        #expect(presentation.title.localizedCaseInsensitiveContains("safe to eject"))
+        #expect(presentation.detail.localizedCaseInsensitiveContains("memory"))
+        #expect(presentation.detail.localizedCaseInsensitiveContains("unconfirmed"))
+        #expect(presentation.detail.localizedCaseInsensitiveContains("does not mean safe to erase"))
+        #expect(presentation.announcement.localizedCaseInsensitiveContains("rather than the server"))
+
+        let outcome = UIStateFixture.clientMemoryOutcome
+        #expect(outcome.state == .verified)
+        #expect(outcome.hasReadBackFromMemory)
+        #expect(!UIStateFixture.networkVerifiedOutcome.hasReadBackFromMemory)
+    }
+
     @Test("The paused status counts the files it is waiting on")
     func conflictCountIsSpoken() {
         #expect(StatusPresentation.for(.conflictPaused, conflictCount: 1).title.contains("1 file needs"))

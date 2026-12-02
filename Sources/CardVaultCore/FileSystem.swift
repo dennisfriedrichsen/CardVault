@@ -146,6 +146,61 @@ public actor FaultInjector {
     }
 }
 
+/// What this Mac's memory holds of a file, and a way to ask it to let go.
+///
+/// Behind a seam for the same reason Disk Arbitration is: whether a page stays
+/// resident depends on the mount, the server and memory pressure, none of which
+/// a temp directory can be made to reproduce, so tests script it instead.
+public struct PageCache: Sendable {
+    /// The fraction of the open file's pages resident in memory, 0 to 1. Given
+    /// the descriptor the read-back is about to use, because on NFS a second
+    /// open is a round trip of its own (`Docs/network-destinations.md`); the
+    /// URL names the file for anything that needs to tell files apart.
+    public var residentFraction: @Sendable (URL, Int32) throws -> Double
+    /// Asks for the file's cached pages to be dropped. Advisory: the caller
+    /// measures again rather than trusting it.
+    public var invalidate: @Sendable (URL, Int32) -> Void
+
+    public init(residentFraction: @escaping @Sendable (URL, Int32) throws -> Double,
+                invalidate: @escaping @Sendable (URL, Int32) -> Void) {
+        self.residentFraction = residentFraction
+        self.invalidate = invalidate
+    }
+
+    /// `mincore` over a mapping that is never touched, so measuring faults
+    /// nothing in, and `msync(MS_INVALIDATE)` to evict. On NFS, residency agreed
+    /// with the server's READ RPC count file for file in every run measured, and
+    /// `MS_INVALIDATE` forced every byte from the server on NFS and SMB alike
+    /// (`Docs/network-destinations.md`). `mincore` itself is local; mapping a
+    /// file on a share is not, at about 3.5 ms a file on both NFS and SMB.
+    public static let system = PageCache(
+        residentFraction: { _, descriptor in
+            try withMapping(descriptor) { map, length in
+                let page = Int(getpagesize())
+                var vector = [CChar](repeating: 0, count: (length + page - 1) / page)
+                guard mincore(map, length, &vector) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+                return Double(vector.count { $0 & CChar(MINCORE_INCORE) != 0 }) / Double(vector.count)
+            } ?? 0
+        },
+        invalidate: { _, descriptor in
+            _ = try? withMapping(descriptor) { map, length in msync(map, length, MS_INVALIDATE) }
+        })
+
+    /// Nil for an empty file, which has no pages to hold.
+    private static func withMapping<T>(_ descriptor: Int32,
+                                       _ body: (UnsafeMutableRawPointer, Int) throws -> T) throws -> T? {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        guard info.st_size > 0 else { return nil }
+        let length = Int(info.st_size)
+        guard let map = mmap(nil, length, PROT_READ, MAP_SHARED, descriptor, 0), map != MAP_FAILED else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+        defer { munmap(map, length) }
+        return try body(map, length)
+    }
+}
+
 public actor LocalFileSystem {
     /// Reports incremental processed bytes while a read or write is in flight.
     /// Handlers are expected to aggregate cheaply; they must never do UI work.
@@ -154,6 +209,7 @@ public actor LocalFileSystem {
     private let injector: FaultInjector?
     private let chunkBytes: Int
     private let keepNetworkCopiesOutOfCache: Bool
+    private let pageCache: PageCache
     private let fileManager = FileManager()
 
     /// `keepNetworkCopiesOutOfCache` is what makes a network copy's read-back
@@ -162,10 +218,11 @@ public actor LocalFileSystem {
     /// `ProgressBenchmark.measureNetworkCacheHint` can still price the
     /// difference; nothing in the app passes false.
     public init(injector: FaultInjector? = nil, chunkBytes: Int = TransferTuning.default.chunkBytes,
-                keepNetworkCopiesOutOfCache: Bool = true) {
+                keepNetworkCopiesOutOfCache: Bool = true, pageCache: PageCache = .system) {
         self.injector = injector
         self.chunkBytes = max(4096, chunkBytes)
         self.keepNetworkCopiesOutOfCache = keepNetworkCopiesOutOfCache
+        self.pageCache = pageCache
     }
 
     /// Creates an independent file system actor that shares this one's fault
@@ -173,7 +230,7 @@ public actor LocalFileSystem {
     /// because a single `LocalFileSystem` serialises every operation.
     public func makePeer() -> LocalFileSystem {
         LocalFileSystem(injector: injector, chunkBytes: chunkBytes,
-                        keepNetworkCopiesOutOfCache: keepNetworkCopiesOutOfCache)
+                        keepNetworkCopiesOutOfCache: keepNetworkCopiesOutOfCache, pageCache: pageCache)
     }
 
     public func exists(_ url: URL) -> Bool { fileManager.fileExists(atPath: url.path) }
@@ -196,9 +253,27 @@ public actor LocalFileSystem {
 
     public func checksum(_ url: URL, expectedSize: Int64? = nil,
                          onBytes: ByteHandler? = nil) async throws -> String {
+        try await digest(of: url, expectedSize: expectedSize, measuringResidency: false, onBytes: onBytes).checksum
+    }
+
+    /// A network copy's read-back, which first makes sure it is about to reach
+    /// the server and returns whether it did alongside the digest. Residency is
+    /// measured on the descriptor the read then uses, after the caller's size
+    /// check and immediately before the first byte is read, so nothing between
+    /// the measurement and the read can fault a page back in.
+    public func networkReadBackChecksum(of url: URL, expectedSize: Int64,
+                                        onBytes: ByteHandler? = nil) async throws
+        -> (checksum: String, readBack: NetworkReadBack) {
+        let result = try await digest(of: url, expectedSize: expectedSize, measuringResidency: true, onBytes: onBytes)
+        return (result.checksum, result.readBack ?? .unmeasured)
+    }
+
+    private func digest(of url: URL, expectedSize: Int64?, measuringResidency: Bool,
+                        onBytes: ByteHandler?) async throws -> (checksum: String, readBack: NetworkReadBack?) {
         let fault = try await injector?.check(.read, url: url) ?? nil
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
+        let readBack = measuringResidency ? prepareReadBack(of: url, descriptor: handle.fileDescriptor) : nil
         var hash = SHA256()
         var bytesRead: Int64 = 0
         var stoppedShort = false
@@ -224,7 +299,20 @@ public actor LocalFileSystem {
         if let expectedSize, bytesRead != expectedSize {
             throw FileSystemError.sourceChanged(url.lastPathComponent)
         }
-        return Self.hex(hash.finalize())
+        return (Self.hex(hash.finalize()), readBack)
+    }
+
+    /// Any resident page counts. A read-back answered half from memory has
+    /// confirmed only half of the file on the server, and the digest cannot say
+    /// which half.
+    private func prepareReadBack(of url: URL, descriptor: Int32) -> NetworkReadBack {
+        do {
+            guard try pageCache.residentFraction(url, descriptor) > 0 else { return .server }
+            pageCache.invalidate(url, descriptor)
+            return try pageCache.residentFraction(url, descriptor) > 0 ? .clientMemory : .serverAfterEviction
+        } catch {
+            return .unmeasured
+        }
     }
 
     private static func hex(_ digest: SHA256.Digest) -> String {
@@ -375,9 +463,11 @@ public actor LocalFileSystem {
     /// of it behind the next file's copy; SMB had been answering every read-back
     /// from memory, so there the whole read-back is new work.
     ///
-    /// Best effort in two senses: a refused hint leaves a copy as trustworthy as
-    /// it was before this existed, and reaching the server is still weaker than
-    /// reaching a local device, since the server may answer out of its own cache.
+    /// Best effort in two senses: the hint's success is never reported, and
+    /// reaching the server is still weaker than reaching a local device, since
+    /// the server may answer out of its own cache. The first is why a network
+    /// read-back measures residency before reading (`networkReadBackChecksum`)
+    /// rather than trusting this.
     private static func keepOutOfCache(_ descriptor: Int32, includingNetwork: Bool) {
         guard !includingNetwork else {
             _ = fcntl(descriptor, F_NOCACHE, 1)

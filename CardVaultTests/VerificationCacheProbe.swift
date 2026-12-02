@@ -590,3 +590,64 @@ private func flushData(_ url: URL) {
     defer { close(fd) }
     _ = fcntl(fd, F_FLUSH_DATA)
 }
+
+extension NetworkVerificationCacheProbe {
+    /// What the coordinator records about each network read-back on a real share,
+    /// end to end: once as shipped, where the write hint should leave nothing for
+    /// eviction to do, and once with the hint withheld, which is the failure #111
+    /// guards against, so eviction has to do the work and be seen doing it.
+    ///
+    ///     CARDVAULT_CACHE_PROBE_NETWORK_DEST=/Volumes/share \
+    ///     swift test --disable-sandbox --filter NetworkVerificationCacheProbe/coordinatorRecordsReadBack
+    @Test func coordinatorRecordsReadBack() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let destParent = URL(filePath: try #require(env["CARDVAULT_CACHE_PROBE_NETWORK_DEST"]),
+                             directoryHint: .isDirectory)
+        let fileBytes = Int(env["CARDVAULT_CACHE_PROBE_FILE_BYTES"] ?? "") ?? 6 * 1_048_576
+        let count = Int(env["CARDVAULT_CACHE_PROBE_FILES"] ?? "") ?? 12
+        let facts = mountFacts(destParent)
+        try #require(!facts.isLocal, "this arm needs a network mount; \(destParent.path) is local")
+
+        let sourceRoot = FileManager.default.temporaryDirectory
+            .appending(path: "cardvault-readback-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sourceRoot.appending(path: "DCIM"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sourceRoot) }
+        var files: [SourceFile] = []
+        for index in 0..<count {
+            let name = "DCIM/IMG_\(String(format: "%04d", index)).CR3"
+            try Data(repeating: UInt8(index &+ 7), count: fileBytes).write(to: sourceRoot.appending(path: name))
+            files.append(SourceFile(relativePath: name, byteCount: Int64(fileBytes), mediaKind: .raw))
+        }
+
+        for hint in [true, false] {
+            let parent = destParent.appending(path: ".cardvault-readback-probe-\(UUID().uuidString)",
+                                              directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: parent) }
+            let destination = DestinationPlan(label: "Primary", rootPath: parent.path,
+                                              volume: VolumeIdentity(displayName: destParent.lastPathComponent,
+                                                                     fileSystem: facts.fileSystem, isLocal: false))
+            let plan = TransferPlan(name: "probe", mode: .preserveCard, sourceRootPath: sourceRoot.path,
+                                    sourceVolume: VolumeIdentity(displayName: "local", fileSystem: "apfs"),
+                                    files: files, destinations: [destination])
+            let coordinator = TransferCoordinator(fileSystem: LocalFileSystem(keepNetworkCopiesOutOfCache: hint))
+            let start = Date()
+            let outcome = try await coordinator.execute(plan: plan)
+            let seconds = Date().timeIntervalSince(start)
+            let manifest = try await ManifestStore().load(from: try #require(outcome.destinations[0].manifestURL))
+            let readBacks = manifest.files.compactMap { $0.destinations[destination.id]?.networkReadBack }
+            let tally = Dictionary(grouping: readBacks, by: \.self).mapValues(\.count)
+                .sorted { $0.key.rawValue < $1.key.rawValue }
+                .map { "\($0.key.rawValue)=\($0.value)" }.joined(separator: " ")
+            print("probe: \(facts.fileSystem) hint=\(hint ? "on " : "off") state=\(outcome.state) "
+                  + "\(tally) memory=\(outcome.destinations[0].readBackFromMemoryFiles) "
+                  + "\(fmt(Double(fileBytes * count) / 1e6 / seconds)) MB/s")
+            #expect(outcome.state == .verified)
+            #expect(readBacks.count == count)
+            // Whatever the mount does with the hint, no copy may verify against memory
+            // here: on both mounts measured in #109, eviction forced every byte from the server.
+            #expect(!readBacks.contains(.clientMemory))
+            if hint { #expect(readBacks.allSatisfy { $0 == .server }) }
+        }
+    }
+}

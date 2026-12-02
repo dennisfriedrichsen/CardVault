@@ -62,6 +62,28 @@ scope: they are not scanned, not recorded, and a destination directory carries i
 Writing dates to a destination copy is not a source modification. The source is still never written
 to, renamed, reorganised, or annotated.
 
+## How a network read-back was served
+
+A destination result on a network share may additionally carry `networkReadBack`. It records where
+the read-back behind `destinationChecksum` was answered from:
+
+| value | meaning |
+| --- | --- |
+| `server` | none of the copy was in this Mac's memory, so every byte came from the server |
+| `serverAfterEviction` | some of it was; the cached pages were dropped and none remained before reading |
+| `clientMemory` | pages were still resident after eviction, so part of the read-back came from memory |
+| `unmeasured` | residency could not be measured; says nothing either way |
+
+The field is absent for local destinations, for a file whose read-back produced no digest, and in
+manifests written before it existed, so `schemaVersion` remains 1. It is replaced, never kept, each
+time a copy is read back again.
+
+`clientMemory` does not change `verification`. A matching digest is still `verified` and the
+destination is still finalised, but the match only reaches what the client returned, not what the
+server stored. Each destination with any such file gets one `warnings` entry counting them, and
+`DestinationOutcome.readBackFromMemoryFiles` carries the same count to the UI
+([network-destinations.md](network-destinations.md)).
+
 ## Relaunch recovery
 
 An unfinished transfer is discovered by its staging directory, named
