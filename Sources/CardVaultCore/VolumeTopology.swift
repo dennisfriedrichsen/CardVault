@@ -18,8 +18,14 @@ public enum VolumeIdentitySource: String, Codable, Sendable {
 public struct VolumeTopologyNode: Codable, Hashable, Sendable {
     /// BSD name of the partition backing the volume, e.g. `disk4s1`.
     public let partitionIdentifier: String
-    /// BSD name of the whole physical device, e.g. `disk4`.
+    /// BSD name of the whole disk Disk Arbitration reports, e.g. `disk4`. For an APFS volume
+    /// this is the synthesized container, and for a disk image it is the image, so it is not the
+    /// hardware either lives on; `physicalDeviceIdentifier` is.
     public let wholeDeviceIdentifier: String
+    /// BSD name of the physical device the volume's bytes end up on, through any APFS container
+    /// and any disk image (`PhysicalDeviceResolver`). Nil when that could not be resolved, which
+    /// leaves the volume unable to prove it shares hardware with anything, or that it does not.
+    public let physicalDeviceIdentifier: String?
     public let volumeUUID: UUID?
     public let mediaUUID: UUID?
     public let volumeName: String?
@@ -30,12 +36,14 @@ public struct VolumeTopologyNode: Codable, Hashable, Sendable {
     public let deviceModel: String?
 
     public init(partitionIdentifier: String, wholeDeviceIdentifier: String,
+                physicalDeviceIdentifier: String?,
                 volumeUUID: UUID? = nil, mediaUUID: UUID? = nil,
                 volumeName: String? = nil, fileSystem: String? = nil, mountPath: String? = nil,
                 isRemovable: Bool = false, isEjectable: Bool = false,
                 deviceModel: String? = nil) {
         self.partitionIdentifier = partitionIdentifier
         self.wholeDeviceIdentifier = wholeDeviceIdentifier
+        self.physicalDeviceIdentifier = physicalDeviceIdentifier
         self.volumeUUID = volumeUUID
         self.mediaUUID = mediaUUID
         self.volumeName = volumeName
@@ -289,7 +297,7 @@ public struct VolumeIdentityResolver: Sendable {
             fileSystem: node.fileSystem ?? facts.fileSystem ?? "Unknown",
             isRemovable: node.isRemovable || node.isEjectable || assumeRemovable,
             isLocal: facts.isLocal,
-            physicalStoreIdentifier: node.wholeDeviceIdentifier,
+            physicalStoreIdentifier: node.physicalDeviceIdentifier,
             partitionIdentifier: node.partitionIdentifier,
             identitySource: .diskArbitration,
             networkOrigin: networkOrigin

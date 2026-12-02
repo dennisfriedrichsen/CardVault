@@ -70,7 +70,10 @@ Load-bearing pieces and why they exist:
   the only destination file eligible for removal and retry is one the manifest records as in-progress.
 - **`VolumeServices.swift` / `VolumeTopology.swift` / `DiskArbitrationAdapter.swift`** — volume identity
   comes from Disk Arbitration behind a mockable provider, falling back to public URL volume metadata.
-  An identity resolved via the fallback cannot claim two paths share a physical device. Never identify a
+  An identity resolved via the fallback cannot claim two paths share a physical device. Disk
+  Arbitration's whole disk is not the hardware for an APFS volume (it's the synthesized container) or a
+  disk image (it's the image), so `PhysicalDevice.swift` walks the I/O Registry past both, following
+  an image to the mount holding its file; an unresolvable one proves neither sharing nor separation. Never identify a
   destination by display name or mount path alone. A network mount has no BSD device, so Disk
   Arbitration never describes one at all; its server and export come from `statfs` via `MountFacts`
   into `NetworkVolumeOrigin`, which identifies a machine and never a disk. See

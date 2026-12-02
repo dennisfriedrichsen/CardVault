@@ -4,7 +4,11 @@ import Foundation
 /// Disk Arbitration is used read-only for identity, and for unattended unmount + eject.
 /// It needs no privileged access and no helper tool.
 public struct DiskArbitrationTopologyProvider: VolumeTopologyProvider {
-    public init() {}
+    private let physicalDevices: PhysicalDeviceResolver
+
+    public init(physicalDevices: PhysicalDeviceResolver = .system) {
+        self.physicalDevices = physicalDevices
+    }
 
     /// A network mount never gets past the BSD-name guard: Disk Arbitration describes one, but
     /// `DADiskGetBSDName` returns nothing because there is no device to name. That is why the
@@ -29,6 +33,7 @@ public struct DiskArbitrationTopologyProvider: VolumeTopologyProvider {
         return VolumeTopologyNode(
             partitionIdentifier: bsdName,
             wholeDeviceIdentifier: wholeName ?? bsdName,
+            physicalDeviceIdentifier: physicalDevices.physicalDevice(of: bsdName),
             volumeUUID: description.uuid(forKey: kDADiskDescriptionVolumeUUIDKey),
             mediaUUID: description.uuid(forKey: kDADiskDescriptionMediaUUIDKey),
             volumeName: description[kDADiskDescriptionVolumeNameKey as String] as? String,
