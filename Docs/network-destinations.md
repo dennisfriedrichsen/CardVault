@@ -197,18 +197,66 @@ safe to *eject*.
 CardVault does not change mounts. These are settings the user controls, and the first things to
 check when a network backup runs well below the share's sequential rate.
 
-**Mount block size.** macOS mounted the export above with `vers=3,rsize=32768,wsize=32768`, which
-`nfsstat -m` reports. Every 32 KiB of copy or read-back is then a round trip to the server, so on
-Wi-Fi the round-trip time bounds throughput as much as the link rate does. Larger blocks help where
-the server allows them:
+**Mount block size.** macOS mounted the export above with `vers=3,rsize=32768,wsize=32768,readahead=16`,
+which `nfsstat -m` reports. Every 32 KiB of copy or read-back is then a round trip to the server, so
+larger blocks looked like the obvious first change on Wi-Fi. Measured, they are not worth making for
+CardVault's transfer shape, and the reason is the overlap rather than the network.
+
+The same export was mounted a second time, beside the default mount, asking for 1 MiB:
 
 ```sh
-mount -t nfs -o vers=3,rsize=1048576,wsize=1048576 server:/export /Volumes/share
+mount_nfs -o vers=3,tcp,noresvport,rsize=1048576,wsize=1048576,readahead=64 server:/export ~/mnt/share-1m
 ```
 
-The server may negotiate the sizes down; `nfsstat -m` shows what the mount actually got. To apply the
-options to every NFS mount, including Connect to Server, set `nfs.client.mount.options` in
-`/etc/nfs.conf` (see `nfs.conf(5)`).
+`nfsstat -m` showed the mount got `rsize=131072,wsize=131072,readahead=64`: 128 KiB, not 1 MiB.
+Something capped the request, and `nfsstat` shows only the result, not which side imposed the limit.
+Both mounts reach the same export, so both arms write to the same server directory on the same
+pool and the mount is the only difference.
+
+Measured 2026-12-02 on an M3 Pro over Wi-Fi 6E (about 4 ms round trip) to a ZFS export on the NAS's
+fast pool, Debug build, Time Machine idle:
+
+| | 32 KiB (default) | 128 KiB |
+| --- | --- | --- |
+| Raw write, 1 GiB uncached, two passes | 88, 101 MB/s | 89, 107 MB/s |
+| Raw read, 1 GiB uncached, two passes | 62, 62 MB/s | 65, 66 MB/s |
+| `measureNetworkBackup`, overlapped (ships), six rounds | median 18.9 s (18.6–41.4) | median 25.1 s (19.9–38.9) |
+| `measureNetworkBackup`, verify after copy, six rounds | median 26.4 s (25.7–51.8) | median 25.7 s (22.4–42.8) |
+| Real card into the share alone, overlapped, 0.9 GB | 30.1 MB/s | 30.8 MB/s |
+| Real card, verify after copy: copy phase, verify phase | 26.4 s, 20.0 s | 26.5 s, 10.9 s |
+
+Raw rates come from a C probe that writes 1 GiB in 1 MiB `write`s with `F_NOCACHE`, then `fsync`s and
+closes, then reopens and reads it back with `F_NOCACHE`, the same as the copy path. The benchmark
+rounds alternated mounts, one mount per process, with the order swapped every round. Within a round,
+the overlapped shape was slower at 128 KiB in five of six rounds, and verify-after-copy was faster in
+five of six. The real-card rows are one slice each, from parts of the card no earlier run had read,
+so they agree with the synthetic rows without adding much weight of their own.
+
+Larger blocks speed up a read-back that runs alone: the verify phase of a verify-after-copy run
+halves. But CardVault reads each copy back while the next file writes, so the read-back is already
+hidden behind the copy. What is left is the copy, and the copy did not get faster: the raw write
+rate and the real card's copy phase are the same at either size. With reads and writes interleaved
+on one mount, 128 KiB was no faster than the default and usually a little slower. What caused that
+slowdown was not isolated.
+
+So the default mount stays. On a server and link where `measureNetworkBackup` does show a gain,
+setting `nfs.client.mount.options` in `/etc/nfs.conf` (see `nfs.conf(5)`) applies the options to
+every NFS mount, including Connect to Server.
+
+The larger blocks also leave #116 (committing each copy while the next file writes) where it was.
+#116 recovers time spent waiting on the per-file commit, and nothing here suggests a larger RPC
+shortens that wait. On the fast pool the transfer stays bound by write speed at either block size,
+so #116 has as little to recover there as before. The slow pool, where the commit dominates, was not
+re-measured at 128 KiB.
+
+To reproduce, mount the export a second time as above. Then run the benchmark against a folder on
+each mount in turn, alternating which mount goes first:
+
+```sh
+swift build --build-tests --disable-sandbox -Xswiftc -DCARDVAULT_BENCHMARK
+CARDVAULT_BENCH_NETWORK_DESTINATION=/Volumes/share/cardvault-bench swift test --skip-build --disable-sandbox --filter ProgressBenchmark/measureNetworkBackup
+CARDVAULT_BENCH_NETWORK_DESTINATION=~/mnt/share-1m/cardvault-bench swift test --skip-build --disable-sandbox --filter ProgressBenchmark/measureNetworkBackup
+```
 
 **Wired versus Wi-Fi.** The measurements in `progress-performance.md` were taken over Wi-Fi 6E with a
 3.8 ms round trip. A wired link shortens every one of those round trips, and the per-file work that
