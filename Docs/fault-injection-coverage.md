@@ -26,7 +26,7 @@ the same four questions of what is left on disk:
 ## Injection facilities
 
 `FaultInjector` matches a `FileSystemOperation` (`read`, `write`, `createDirectory`, `remove`,
-`move`, `attributes`) against an optional path substring, optionally after a number of passes, and
+`move`, `attributes`, `commit`) against an optional path substring, optionally after a number of passes, and
 applies one `Effect`:
 
 | Effect | Models |
@@ -75,6 +75,8 @@ above the store: no error handling runs, nothing is tidied up, the record simply
 | Termination mid-batch on a local destination | `terminationMidLocalBatch` |
 | Termination mid-batch, with a network record behind the local one | `terminationMidNetworkBatch` |
 | Resuming a network Primary whose record is behind its local Backup's | `resumeFromFurthestRecord` |
+| Destination refusing to keep bytes it accepted (flush and close fail) | `CommitTests/commitFailureIsACopyFailure` |
+| Size check answered from a cached partial size | `CommitTests/fileSizeIsNeverCached` |
 | Destination attribute write refused after a good copy | `failedTimestampNeverFailsTheCopy` (in `TimestampTests.swift`) |
 
 ## Notes on two of the harder cases
