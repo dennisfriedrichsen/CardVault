@@ -27,6 +27,9 @@ Full app build and test through Xcode 27:
 xcodebuild -project CardVault.xcodeproj -scheme CardVault -destination 'platform=macOS' test
 ```
 
+`.github/workflows/test.yml` runs `swift test` and an unsigned `xcodebuild … build` on every pull
+request and push to `main`.
+
 Two suites are opt-in and skipped by default:
 
 - `VolumeTopologyTests`' real-media suite runs only when `CARDVAULT_DEVICE_VOLUME` names a mounted volume.
