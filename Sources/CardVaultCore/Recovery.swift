@@ -130,12 +130,12 @@ public struct RecoverableTransfer: Sendable, Identifiable {
     }
 
     public var blockingReason: String? {
-        if !source.isAvailable { return "Reconnect \(source.recordedVolume.displayName) to continue." }
+        if !source.isAvailable { return Self.reconnectAdvice(for: source.recordedVolume) }
         if source.match == .mismatched {
             return "The volume mounted where \(source.recordedVolume.displayName) was is a different volume."
         }
         if let missing = destinations.first(where: { !$0.isAvailable }) {
-            return "Reconnect \(missing.recordedVolume.displayName) to continue."
+            return Self.reconnectAdvice(for: missing.recordedVolume)
         }
         if let wrong = destinations.first(where: { $0.match == .mismatched }) {
             return "\(wrong.label) is a different volume than the one this transfer wrote to."
@@ -144,6 +144,25 @@ public struct RecoverableTransfer: Sendable, Identifiable {
             return "One of this transfer's destinations could not be located."
         }
         return nil
+    }
+}
+
+extension RecoverableTransfer {
+    /// What to do about a volume recovery cannot reach. A share is mounted, not
+    /// plugged in, and an unmounted share is the ordinary state after a reboot
+    /// or a sleep, not a lost drive: telling someone to "reconnect" a NAS reads
+    /// as though the transfer on it were gone. The server and export are the
+    /// two things Connect to Server needs.
+    public static func reconnectAdvice(for volume: VolumeIdentity) -> String {
+        if let origin = volume.networkOrigin {
+            return "Mount \(origin.exportPath) from \(origin.host) in the Finder (Go > Connect to Server). "
+                + "This list updates once it is mounted."
+        }
+        if !volume.isLocal {
+            return "Mount the network share \(volume.displayName) in the Finder (Go > Connect to Server). "
+                + "This list updates once it is mounted."
+        }
+        return "Reconnect \(volume.displayName) to continue."
     }
 }
 

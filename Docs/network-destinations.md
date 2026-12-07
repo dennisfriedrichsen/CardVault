@@ -362,5 +362,40 @@ already did.
 after the share is unmounted and remounted, and after a reboot, is untested — as is whether resolving
 one *blocks* when the share is absent. `SecurityScopedBookmarkStore.resolve` renews stale bookmarks
 already, and relaunch recovery can now confirm a remounted share by its origin rather than shrugging,
-but the resolution behaviour itself needs the manual procedure that
-`Docs/manual-removable-media-test.md` is the model for.
+but the resolution behaviour itself needs the manual procedure below.
+
+What the code already does for an unmounted share: a transfer found through another destination (a
+local Primary, say) lists the share as "share not mounted" and says to mount its export from its
+server with Connect to Server, rather than to "reconnect" it. While the recovery sheet is open, a
+mount rescans, so the transfer becomes resumable without a relaunch. What it cannot do is offer a
+transfer whose *every* destination is an unmounted share: discovery starts from the destination
+roots that bookmarks resolve to, so if none resolves, there is no staging folder to find and nothing
+is listed. Whether that happens depends on what bookmark resolution does with an absent share, which
+is what step R3 measures.
+
+### Procedure: bookmarks to a share across remount and reboot (#125)
+
+Run it on NFS and on SMB. For each, first with the share as **Backup** behind a local Primary, then
+with the share as **Primary** and no Backup. Use a card or folder of at least 2 GB so a transfer can
+be quit mid-copy.
+
+| Step | Action | Record |
+| --- | --- | --- |
+| R1 | Start a transfer, and quit CardVault (⌘Q) while the copy is under way. Relaunch with the share still mounted. | Does recovery list it? Resume to the end and check it verifies. |
+| R2 | Interrupt again. Quit, unmount the share in the Finder, remount it from Go > Connect to Server, and relaunch. | Does the bookmark resolve? Is it marked stale (the row says "connected at a new location")? Does resume work? |
+| R3 | Interrupt again. Quit, unmount the share, and relaunch **without** remounting it. | Does relaunch hang, prompt, or remount the share by itself? What does the recovery sheet show for the share? With the share as the only destination, is the transfer listed at all? Then mount it with the sheet open: does the list update and resume work? |
+| R4 | Interrupt again. Reboot the Mac. Relaunch before mounting the share. | Same questions as R3. |
+| R5 | Repeat R4, but mount the share before relaunching. | Does the bookmark resolve, and does resume work? |
+
+Record each cell as observed, plus macOS version, server OS, protocol version (`mount` output) and
+whether the share was mounted through Finder or the command line. Any step where resume fails gets
+its own issue. Once the table is filled in, it replaces the "Bookmarks across unmount and remount"
+paragraph above.
+
+| Step | NFS, Backup | NFS, Primary only | SMB, Backup | SMB, Primary only |
+| --- | --- | --- | --- | --- |
+| R1 | | | | |
+| R2 | | | | |
+| R3 | | | | |
+| R4 | | | | |
+| R5 | | | | |
