@@ -63,6 +63,13 @@ final class AppModel {
     var copyProgress: TransferProgress?
     var verificationProgress: TransferProgress?
     var isFinalizing = false
+    /// Network destinations whose share has left an operation unanswered past
+    /// the threshold, with the share's name. Per destination, so a stalled
+    /// backup never relabels the primary.
+    private(set) var unresponsiveDestinations: [String: String] = [:]
+    /// What the headline said before a stall took it over, so it can be handed
+    /// back unchanged when the share answers.
+    @ObservationIgnored private var statusBeforeStall: PrincipalUIState?
     var outcome: TransferOutcome?
     var history: [TransferHistoryEntry] = []
     /// History detail is loaded for the selected entry only, because assembling
@@ -104,11 +111,29 @@ final class AppModel {
     /// transfer they are trying to get out of.
     var stopUnavailableReason: String? {
         if !showsStopControl { return "No transfer is running." }
-        if isCancelling { return "CardVault is already stopping this transfer." }
+        if isCancelling {
+            if let names = unresponsiveNames {
+                return "CardVault is stopping this transfer. The stop lands once \(names) responds or is unmounted."
+            }
+            return "CardVault is already stopping this transfer."
+        }
         if isFinalizing {
             return "The transfer is being finalized. Stopping now would leave the destinations half-recorded, so it runs to the end."
         }
         return nil
+    }
+
+    /// Said beside Stop while a share is stalled: the stop is accepted, but the
+    /// call it has to wait for is in the kernel, so it lands only when that call
+    /// returns. A control that seems to do nothing reads as a hung app.
+    var stopDelayNote: String? {
+        guard let names = unresponsiveNames else { return nil }
+        return "Stop takes effect once \(names) responds or is unmounted. Verified files are kept and the source is not touched."
+    }
+
+    private var unresponsiveNames: String? {
+        guard !unresponsiveDestinations.isEmpty else { return nil }
+        return unresponsiveDestinations.values.sorted().formatted(.list(type: .and))
     }
 
     var canStopTransfer: Bool { stopUnavailableReason == nil }
@@ -255,9 +280,12 @@ final class AppModel {
                     + "be resumed automatically. Choosing the folders again before starting records them."
             }
             do {
-                outcome = try await coordinator.execute(plan: plan) { update in
+                outcome = try await coordinator.execute(plan: plan, progress: { update in
                     await self.receive(update)
-                }
+                }, responsiveness: { change in
+                    await self.receive(change)
+                })
+                clearStall()
                 isFinalizing = false
                 if outcome?.requiresConflictResolution == true {
                     // Paused, not finished: the card stays mounted because
@@ -268,12 +296,16 @@ final class AppModel {
                     await recordHistory(from: outcome)
                 }
             } catch is CancellationError {
+                clearStall()
                 setStatus(isCancelling ? .cancelled : .interrupted)
                 // Stopping leaves a resumable transfer on the drives, and the
                 // recovery sheet is already the app's answer to one. The
                 // decision is due now rather than at the next launch.
                 await discoverUnfinishedTransfers()
-            } catch { present(error, operation: "Transfer") }
+            } catch {
+                clearStall()
+                present(error, operation: "Transfer")
+            }
             isCancelling = false
             transferTask = nil
             isWorking = false
@@ -290,7 +322,12 @@ final class AppModel {
         isCancelling = true
         // The card is still being read while the coordinator unwinds, so the
         // warning that matters most has to survive the stop.
-        setStatus(.copying, message: "Stopping — do not remove card yet")
+        if let names = unresponsiveNames {
+            setStatus(.destinationNotResponding,
+                      message: "Stopping once \(names) responds or is unmounted — do not remove card yet")
+        } else {
+            setStatus(.copying, message: "Stopping — do not remove card yet")
+        }
         transferTask.cancel()
     }
 
@@ -656,6 +693,35 @@ final class AppModel {
         await refreshHistoryDetail()
     }
 
+    private func receive(_ change: DestinationResponsiveness) {
+        if change.isResponding {
+            unresponsiveDestinations[change.label] = nil
+        } else {
+            unresponsiveDestinations[change.label] = change.volumeName
+        }
+        guard !isCancelling else {
+            if let names = unresponsiveNames {
+                setStatus(.destinationNotResponding,
+                          message: "Stopping once \(names) responds or is unmounted — do not remove card yet")
+            } else {
+                setStatus(.copying, message: "Stopping — do not remove card yet")
+            }
+            return
+        }
+        if let names = unresponsiveNames {
+            if status != .destinationNotResponding { statusBeforeStall = status }
+            setStatus(.destinationNotResponding, message: "\(names) is not responding — do not remove card yet")
+        } else if status == .destinationNotResponding {
+            setStatus(statusBeforeStall ?? .copying)
+            statusBeforeStall = nil
+        }
+    }
+
+    private func clearStall() {
+        unresponsiveDestinations = [:]
+        statusBeforeStall = nil
+    }
+
     private func receive(_ update: TransferProgress) {
         switch update.phase {
         case .copying: copyProgress = update
@@ -665,6 +731,17 @@ final class AppModel {
         // A stop has already said so in the header. A snapshot still in flight
         // behind it must not put the transfer back to "copying".
         guard !isCancelling else { return }
+        // Another destination may still be moving while one share is stalled;
+        // its progress must not paper over the stall. The phase it reached is
+        // what the header goes back to once the share answers.
+        guard unresponsiveDestinations.isEmpty else {
+            switch update.phase {
+            case .copying: statusBeforeStall = update.isPhaseComplete ? .copyCompleteVerificationPending : .copying
+            case .verifying: if copyProgress?.isPhaseComplete ?? true { statusBeforeStall = .verifying }
+            case .finalizing: statusBeforeStall = .finalizing
+            }
+            return
+        }
         switch update.phase {
         case .copying:
             // A copy at 100 percent is still not a success; verification decides.
@@ -789,6 +866,9 @@ extension AppModel {
         copyProgress = fixture.copyProgress
         verificationProgress = fixture.verificationProgress
         isFinalizing = fixture.isFinalizing
+        unresponsiveDestinations = Dictionary(uniqueKeysWithValues: fixture.unresponsiveDestinations.map {
+            ($0, $0 == "Backup" ? fixture.backupName ?? $0 : fixture.destinationName ?? $0)
+        })
         isWorking = fixture.isWorking
         outcome = fixture.outcome
         recovery = fixture.recovery

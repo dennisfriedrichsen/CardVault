@@ -95,8 +95,8 @@ struct TransferView: View {
             }
             .buttonStyle(.bordered)
             .disabled(!model.canStopTransfer)
-            .help(model.stopUnavailableReason ?? "Stop the transfer (Command-Period).")
-            .accessibilityHint(model.stopUnavailableReason
+            .help(model.stopUnavailableReason ?? model.stopDelayNote ?? "Stop the transfer (Command-Period).")
+            .accessibilityHint(model.stopUnavailableReason ?? model.stopDelayNote
                 ?? "Stops the transfer. Files already verified are kept, the partly written file is discarded, and the source is not changed.")
         case .eject:
             Button { model.ejectSource() } label: {
@@ -544,6 +544,10 @@ private struct DestinationsPanel: View {
         if model.outcome != nil { return ("No result", "minus.circle", .secondary) }
         if model.status == .cancelled { return ("Stopped", "stop.circle", .secondary) }
         if model.showsStopControl {
+            // Named per destination: the other one may be perfectly healthy.
+            if let name = model.unresponsiveDestinations[role == .primary ? "Primary" : "Backup"] {
+                return ("\(name) is not responding", "wifi.exclamationmark", StatusTone.attention.color)
+            }
             if model.isFinalizing { return ("Finalizing…", "hourglass", StatusTone.inProgress.color) }
             if model.copyProgress?.isPhaseComplete == false || model.verificationProgress == nil {
                 return ("Copying…", "doc.on.doc", StatusTone.inProgress.color)

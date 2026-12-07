@@ -100,6 +100,7 @@ public struct TransferOutcome: Sendable {
 
 public actor TransferCoordinator {
     public typealias ProgressHandler = @Sendable (TransferProgress) async -> Void
+    public typealias ResponsivenessHandler = @Sendable (DestinationResponsiveness) async -> Void
     private let fileSystem: LocalFileSystem
     private let manifestStore: ManifestStore
     private let tuning: TransferTuning
@@ -136,6 +137,7 @@ public actor TransferCoordinator {
     /// cannot flood the caller.
     private var aggregators: [TransferProgress.Phase: ProgressAggregator] = [:]
     private var progressHandler: ProgressHandler?
+    private var responsivenessHandler: ResponsivenessHandler?
 
     public init(fileSystem: LocalFileSystem = LocalFileSystem(), manifestStore: ManifestStore = ManifestStore(),
                 tuning: TransferTuning = .default,
@@ -150,32 +152,40 @@ public actor TransferCoordinator {
         self.now = now
     }
 
-    public func execute(plan: TransferPlan, progress: ProgressHandler? = nil) async throws -> TransferOutcome {
+    public func execute(plan: TransferPlan, progress: ProgressHandler? = nil,
+                        responsiveness: ResponsivenessHandler? = nil) async throws -> TransferOutcome {
         let began = now()
         var manifest = TransferManifest(plan: plan, applicationVersion: applicationVersion, now: now())
         let locations = try await prepare(locations: destinationLocations(plan))
         manifest.startedAt = now()
-        return try await run(plan: plan, manifest: &manifest, locations: locations, began: began, progress: progress)
+        return try await run(plan: plan, manifest: &manifest, locations: locations, began: began,
+                             progress: progress, responsiveness: responsiveness)
     }
 
     public func resume(plan: TransferPlan, manifestURL: URL,
-                       progress: ProgressHandler? = nil) async throws -> TransferOutcome {
+                       progress: ProgressHandler? = nil,
+                       responsiveness: ResponsivenessHandler? = nil) async throws -> TransferOutcome {
         let began = now()
         var manifest = try await manifestStore.load(from: manifestURL)
         guard manifest.transferID == plan.id else { throw ManifestError.noValidManifest }
         let locations = try await prepare(locations: destinationLocations(plan))
-        return try await run(plan: plan, manifest: &manifest, locations: locations, began: began, progress: progress)
+        return try await run(plan: plan, manifest: &manifest, locations: locations, began: began,
+                             progress: progress, responsiveness: responsiveness)
     }
 
     private func run(plan: TransferPlan, manifest: inout TransferManifest, locations: [Location],
-                     began: Date, progress: ProgressHandler?) async throws -> TransferOutcome {
+                     began: Date, progress: ProgressHandler?,
+                     responsiveness: ResponsivenessHandler?) async throws -> TransferOutcome {
         progressHandler = progress
+        responsivenessHandler = responsiveness
         readBackThisRun = []
         recordCovers = [:]
         readBackDuringCopy = [:]
+        let watch = Task { await watchResponsiveness(of: locations) }
         defer {
-            progressHandler = nil; aggregators = [:]; readBackThisRun = []; recordCovers = [:]
-            readBackDuringCopy = [:]; verificationReaders = [:]
+            watch.cancel()
+            progressHandler = nil; responsivenessHandler = nil; aggregators = [:]; readBackThisRun = []
+            recordCovers = [:]; readBackDuringCopy = [:]; verificationReaders = [:]
         }
         verificationReaders = await makeVerificationReaders(locations: locations)
         manifest.state = .copying
@@ -221,6 +231,41 @@ public actor TransferCoordinator {
             manifest.errors.append(String(describing: error))
             await persistBestEffort(manifest, locations: locations)
             throw error
+        }
+    }
+
+    /// A manifest save on a share is a run of round trips, and stalls like any
+    /// other write there, so it is watched like one.
+    private func save(_ manifest: TransferManifest, to url: URL) async throws {
+        let operation = fileSystem.activity.begin(url)
+        defer { fileSystem.activity.end(operation) }
+        try await manifestStore.save(manifest, to: url)
+    }
+
+    /// Reports a network destination that has left an operation unanswered for
+    /// longer than `tuning.stallThreshold`, and again when it answers. Nothing
+    /// here interrupts the blocked call; the point is that the screen says what
+    /// is happening rather than showing a bar that has simply stopped. A local
+    /// destination is not watched: a drive that goes away fails its call rather
+    /// than holding it.
+    private func watchResponsiveness(of locations: [Location]) async {
+        let watched = locations.filter { !$0.destination.volume.isLocal }
+        guard !watched.isEmpty, let handler = responsivenessHandler else { return }
+        let activity = fileSystem.activity
+        var unresponsive: Set<UUID> = []
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(tuning.stallCheckInterval))
+            guard !Task.isCancelled else { return }
+            for location in watched {
+                let destination = location.destination
+                let root = URL(filePath: destination.rootPath, directoryHint: .isDirectory)
+                let stalled = activity.longestWait(under: root).map { $0 >= tuning.stallThreshold } ?? false
+                guard stalled != unresponsive.contains(destination.id) else { continue }
+                if stalled { unresponsive.insert(destination.id) } else { unresponsive.remove(destination.id) }
+                await handler(DestinationResponsiveness(destinationID: destination.id, label: destination.label,
+                                                        volumeName: destination.volume.displayName,
+                                                        isResponding: !stalled))
+            }
         }
     }
 
@@ -276,7 +321,7 @@ public actor TransferCoordinator {
 
     private func persist(_ manifest: TransferManifest, locations: [Location]) async throws {
         recordCovers = [:]
-        for location in locations { try await manifestStore.save(manifest, to: location.manifestURL) }
+        for location in locations { try await save(manifest, to: location.manifestURL) }
     }
 
     private enum Checkpoint {
@@ -311,7 +356,7 @@ public actor TransferCoordinator {
             if moment == .beforeCopy {
                 await markInProgress(&record, after: fileIndex, through: end, location: location)
             }
-            try await manifestStore.save(record, to: location.manifestURL)
+            try await save(record, to: location.manifestURL)
             if moment != .afterCopy { recordCovers[id] = end }
         }
     }
@@ -352,7 +397,7 @@ public actor TransferCoordinator {
     /// cannot take the record keeps the last one it accepted.
     private func persistBestEffort(_ manifest: TransferManifest, locations: [Location]) async {
         for location in locations where await fileSystem.exists(location.stagingRoot) {
-            try? await manifestStore.save(manifest, to: location.manifestURL)
+            try? await save(manifest, to: location.manifestURL)
         }
     }
 

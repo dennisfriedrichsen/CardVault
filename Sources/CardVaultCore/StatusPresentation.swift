@@ -20,6 +20,7 @@ public enum PrincipalUIState: String, CaseIterable, Sendable {
     case copying
     case copyCompleteVerificationPending
     case verifying
+    case destinationNotResponding
     case finalizing
     case verified
     case verifiedNetworkOnly
@@ -169,6 +170,16 @@ extension StatusPresentation {
                 symbolName: "checkmark.shield",
                 tone: .inProgress,
                 announcement: "Verifying copied files. Do not remove the card yet.")
+        case .destinationNotResponding:
+            StatusPresentation(
+                state: state,
+                title: "A network destination is not responding — do not remove card yet",
+                detail: "The share has left a file operation unanswered. CardVault cannot interrupt it; the "
+                    + "transfer continues when the share answers, and Stop takes effect then or once the share "
+                    + "is unmounted. Nothing in flight is recorded as copied.",
+                symbolName: "wifi.exclamationmark",
+                tone: .attention,
+                announcement: "A network destination is not responding. Do not remove the card yet.")
         case .finalizing:
             StatusPresentation(
                 state: state,

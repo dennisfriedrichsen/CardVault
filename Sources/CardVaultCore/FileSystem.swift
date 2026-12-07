@@ -217,6 +217,9 @@ public actor LocalFileSystem {
     private let keepNetworkCopiesOutOfCache: Bool
     private let pageCache: PageCache
     private let fileManager = FileManager()
+    /// Shared by every peer, so a watcher sees each destination's operations
+    /// whichever actor is performing them.
+    public nonisolated let activity: FileActivity
 
     /// `keepNetworkCopiesOutOfCache` is what makes a network copy's read-back
     /// reach the server. Turning it off reverts to hinting local destinations
@@ -224,11 +227,13 @@ public actor LocalFileSystem {
     /// `ProgressBenchmark.measureNetworkCacheHint` can still price the
     /// difference; nothing in the app passes false.
     public init(injector: FaultInjector? = nil, chunkBytes: Int = TransferTuning.default.chunkBytes,
-                keepNetworkCopiesOutOfCache: Bool = true, pageCache: PageCache = .system) {
+                keepNetworkCopiesOutOfCache: Bool = true, pageCache: PageCache = .system,
+                activity: FileActivity = FileActivity()) {
         self.injector = injector
         self.chunkBytes = max(4096, chunkBytes)
         self.keepNetworkCopiesOutOfCache = keepNetworkCopiesOutOfCache
         self.pageCache = pageCache
+        self.activity = activity
     }
 
     /// Creates an independent file system actor that shares this one's fault
@@ -236,22 +241,29 @@ public actor LocalFileSystem {
     /// because a single `LocalFileSystem` serialises every operation.
     public func makePeer() -> LocalFileSystem {
         LocalFileSystem(injector: injector, chunkBytes: chunkBytes,
-                        keepNetworkCopiesOutOfCache: keepNetworkCopiesOutOfCache, pageCache: pageCache)
+                        keepNetworkCopiesOutOfCache: keepNetworkCopiesOutOfCache, pageCache: pageCache,
+                        activity: activity)
     }
 
-    public func exists(_ url: URL) -> Bool { fileManager.fileExists(atPath: url.path) }
+    public func exists(_ url: URL) -> Bool { activity.during(url) { fileManager.fileExists(atPath: url.path) } }
 
     public func createDirectory(_ url: URL) async throws {
+        let operation = activity.begin(url)
+        defer { activity.end(operation) }
         try await injector?.check(.createDirectory, url: url)
         try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
     }
 
     public func removeIncompleteFile(_ url: URL) async throws {
+        let operation = activity.begin(url)
+        defer { activity.end(operation) }
         try await injector?.check(.remove, url: url)
         if fileManager.fileExists(atPath: url.path) { try fileManager.removeItem(at: url) }
     }
 
     public func fileSize(_ url: URL) async throws -> Int64 {
+        let operation = activity.begin(url)
+        defer { activity.end(operation) }
         try await injector?.check(.attributes, url: url)
         // Resource values are cached per URL instance. The size check after a
         // copy is only worth anything if it asks the file system, so an answer
@@ -281,10 +293,19 @@ public actor LocalFileSystem {
 
     private func digest(of url: URL, expectedSize: Int64?, measuringResidency: Bool,
                         onBytes: ByteHandler?) async throws -> (checksum: String, readBack: NetworkReadBack?) {
-        let fault = try await injector?.check(.read, url: url) ?? nil
-        let handle = try FileHandle(forReadingFrom: url)
+        let opening = activity.begin(url)
+        let fault: InjectedFault?
+        let handle: FileHandle
+        do {
+            fault = try await injector?.check(.read, url: url) ?? nil
+            handle = try FileHandle(forReadingFrom: url)
+        } catch {
+            activity.end(opening)
+            throw error
+        }
         defer { try? handle.close() }
         let readBack = measuringResidency ? prepareReadBack(of: url, descriptor: handle.fileDescriptor) : nil
+        activity.end(opening)
         var hash = SHA256()
         var bytesRead: Int64 = 0
         var stoppedShort = false
@@ -296,7 +317,8 @@ public actor LocalFileSystem {
                 guard remaining > 0 else { stoppedShort = true; break }
                 limit = min(limit, Int(remaining))
             }
-            guard let data = try handle.read(upToCount: limit), !data.isEmpty else { break }
+            guard let data = try activity.during(url, { try handle.read(upToCount: limit) }),
+                  !data.isEmpty else { break }
             bytesRead += Int64(data.count)
             hash.update(data: data)
             await onBytes?(Int64(data.count))
@@ -362,6 +384,8 @@ public actor LocalFileSystem {
         }
         var outputs: [OpenCopy] = []
         for (slot, destination) in destinations.enumerated() {
+            let opening = activity.begin(destination)
+            defer { activity.end(opening) }
             var created = false
             do {
                 let fault = try await injector?.check(.write, url: destination) ?? nil
@@ -415,7 +439,7 @@ public actor LocalFileSystem {
                 var index = outputs.startIndex
                 while index < outputs.endIndex {
                     do {
-                        try Self.write(data, to: &outputs[index])
+                        try activity.during(outputs[index].url) { try Self.write(data, to: &outputs[index]) }
                         await onBytes?(Int64(data.count))
                         index += 1
                     } catch {
@@ -443,6 +467,8 @@ public actor LocalFileSystem {
         }
         for output in outputs {
             if let sourceFailure { discard(output, because: sourceFailure); continue }
+            let committing = activity.begin(output.url)
+            defer { activity.end(committing) }
             do {
                 try await injector?.check(.commit, url: output.url)
                 try output.handle.synchronize()
@@ -517,6 +543,8 @@ public actor LocalFileSystem {
     /// the write, reports success, and keeps a zero birth time forever, and that
     /// is a property of the mount rather than of any one file.
     public func supportsCreationDates(in directory: URL) async -> Bool {
+        let operation = activity.begin(directory)
+        defer { activity.end(operation) }
         let probe = directory.appending(path: ".cardvault-timestamp-probe-\(UUID().uuidString)")
         defer { try? fileManager.removeItem(at: probe) }
         guard fileManager.createFile(atPath: probe.path, contents: nil) else { return false }
@@ -540,6 +568,8 @@ public actor LocalFileSystem {
     public func applyTimestamps(to url: URL, creationDate: Date?, modificationDate: Date?,
                                 creationDatesSupported: Bool,
                                 tolerance: TimeInterval) async throws -> TimestampOutcome {
+        let operation = activity.begin(url)
+        defer { activity.end(operation) }
         try await injector?.check(.attributes, url: url)
         var outcome = TimestampOutcome()
         var failure: Error?
@@ -650,6 +680,8 @@ public actor LocalFileSystem {
     }
 
     public func move(_ source: URL, to destination: URL) async throws {
+        let operation = activity.begin(source)
+        defer { activity.end(operation) }
         try await injector?.check(.move, url: source)
         guard !fileManager.fileExists(atPath: destination.path) else {
             throw FileSystemError.existingConflict(destination.path)

@@ -23,6 +23,8 @@ public struct UIStateFixture: Sendable, Identifiable {
     public let copyProgress: TransferProgress?
     public let verificationProgress: TransferProgress?
     public let isFinalizing: Bool
+    /// Destinations whose share has stopped answering, by label.
+    public let unresponsiveDestinations: Set<String>
     /// True for the states where CardVault is mid-operation. The UI hides actions
     /// it would only refuse, so a capture that got this wrong would show a
     /// screen the user never sees.
@@ -65,6 +67,10 @@ extension UIStateFixture {
             return base(state, copyProgress: copyCompleteProgress)
         case .verifying:
             return base(state, copyProgress: copyCompleteProgress, verificationProgress: verifyingProgress)
+        // The backup is a NAS share that stopped answering partway through the
+        // copy; the local primary is fine and is not relabelled.
+        case .destinationNotResponding:
+            return base(state, unresponsiveDestinations: ["Backup"], copyProgress: copyingProgress)
         case .finalizing:
             return base(state, copyProgress: copyCompleteProgress, verificationProgress: verifiedProgress,
                         isFinalizing: true)
@@ -464,6 +470,7 @@ extension UIStateFixture {
                              destinationName: String? = "Field Archive",
                              backupName: String? = "Backup Shuttle",
                              detectedVolumes: [MountedVolume] = [detectedCard],
+                             unresponsiveDestinations: Set<String> = [],
                              copyProgress: TransferProgress? = nil,
                              verificationProgress: TransferProgress? = nil,
                              isFinalizing: Bool = false,
@@ -474,7 +481,8 @@ extension UIStateFixture {
                        destinationName: destinationName, backupName: backupName,
                        detectedVolumes: detectedVolumes, scan: scan, preflight: preflight,
                        copyProgress: copyProgress, verificationProgress: verificationProgress,
-                       isFinalizing: isFinalizing, isWorking: Self.isWorking(in: state),
+                       isFinalizing: isFinalizing, unresponsiveDestinations: unresponsiveDestinations,
+                       isWorking: Self.isWorking(in: state),
                        outcome: outcome, recovery: recovery)
     }
 
@@ -482,7 +490,8 @@ extension UIStateFixture {
     /// than passed in, so a fixture cannot claim to be copying while idle.
     private static func isWorking(in state: PrincipalUIState) -> Bool {
         switch state {
-        case .scanning, .copying, .copyCompleteVerificationPending, .verifying, .finalizing: true
+        case .scanning, .copying, .copyCompleteVerificationPending, .verifying, .destinationNotResponding,
+             .finalizing: true
         default: false
         }
     }
