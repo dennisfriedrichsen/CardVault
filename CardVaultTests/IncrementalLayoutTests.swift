@@ -5,7 +5,8 @@ import Testing
 /// A build that cannot add to a transfer folder will still meet folders a later
 /// build has added to. These pin what it does then: read the first run as it
 /// always has, never resume, abandon, or rewrite anything under the runs folder,
-/// and never count a later run's files as its own (#126).
+/// never count a later run's files as its own, and say that later runs exist
+/// (#126).
 @Suite("Incremental-run layout is left alone by builds that predate it")
 struct IncrementalLayoutTests {
     @Test("Run paths live inside the transfer folder under .cardvault/runs")
@@ -20,6 +21,28 @@ struct IncrementalLayoutTests {
         #expect(TransferLayout.runID(fromRunFolderName: "notes") == nil)
         // A run folder is never mistaken for an unfinished transfer.
         #expect(TransferLayout.transferID(fromStagingName: run.lastPathComponent) == nil)
+    }
+
+    @Test("Only run folders holding a run manifest are counted")
+    func strayFoldersAreNotRuns() async throws {
+        try await withAddedToFolder { folder in
+            let runs = TransferLayout.runsFolder(inTransfer: folder.transferRoot)
+            try FileManager.default.createDirectory(at: runs.appending(path: "notes"), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: runs.appending(path: UUID().uuidString),
+                                                    withIntermediateDirectories: true)
+            let entry = try #require(await TransferHistoryInspector(resolver: folder.resolver)
+                .rebuildEntries(fromDestinationRoots: [folder.destinationRoot]).first)
+            #expect(await TransferHistoryInspector(resolver: folder.resolver).detail(for: entry).laterRunCount == 2)
+        }
+    }
+
+    @Test("A folder no newer version added to says nothing extra")
+    func untouchedFolderHasNoNote() {
+        let detail = HistoryDetail(entry: TransferHistoryEntry(manifest: TransferManifest(plan: TransferPlan(
+            name: "Shoot", mode: .preserveCard, sourceRootPath: "/Volumes/CARD",
+            sourceVolume: VolumeIdentity(displayName: "CARD"), files: [], destinations: [])), manifestPaths: [:]),
+            destinations: [], manifest: nil, manifestURL: nil, manifestUnavailableReason: nil, discrepancies: [])
+        #expect(detail.laterRunsNote == nil)
     }
 
     @Test("Recovery, history, and duplicate lookup see only the first run, and change nothing")
@@ -42,6 +65,15 @@ struct IncrementalLayoutTests {
             #expect(index["DCIM/second.CR3"] == nil)
             #expect(index["DCIM/third.CR3"] == nil)
 
+            // It says that more exists than it shows, counting both later runs —
+            // the interrupted one too, since its files may already be in the folder.
+            let entry = try #require(entries.first)
+            let detail = await TransferHistoryInspector(resolver: folder.resolver).detail(for: entry)
+            #expect(detail.manifest?.transferID == folder.originalTransferID)
+            #expect(detail.laterRunCount == 2)
+            #expect(detail.laterRunsNote?.contains("newer version of CardVault") == true)
+            #expect(detail.laterRunsNote?.contains("2 later runs") == true)
+
             #expect(try Data(contentsOf: folder.originalManifestURL) == originalBytes)
             #expect(FileManager.default.fileExists(atPath: folder.interruptedRunManifestURL.path))
             #expect(FileManager.default.fileExists(atPath: folder.stagedFileURL.path))
@@ -51,6 +83,7 @@ struct IncrementalLayoutTests {
 
 private struct AddedToFolder {
     let destinationRoot: URL
+    let transferRoot: URL
     let originalTransferID: UUID
     let originalManifestURL: URL
     let interruptedRunManifestURL: URL
@@ -132,7 +165,8 @@ private func withAddedToFolder(_ body: (AddedToFolder) async throws -> Void) asy
         URLResourceVolumeFacts(volumeUUID: table[url.standardizedFileURL.path], volumeName: url.lastPathComponent,
                                fileSystem: "APFS", isLocal: true, isRemovable: false)
     })
-    try await body(AddedToFolder(destinationRoot: destinationRoot, originalTransferID: originalID,
+    try await body(AddedToFolder(destinationRoot: destinationRoot, transferRoot: transferRoot,
+                                 originalTransferID: originalID,
                                  originalManifestURL: originalManifestURL,
                                  interruptedRunManifestURL: interruptedManifestURL,
                                  stagedFileURL: staged, resolver: resolver))

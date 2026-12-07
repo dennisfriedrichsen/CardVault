@@ -66,9 +66,12 @@ public struct TransferLayout: Sendable, Hashable {
     /// One run's own folder: its manifest, and the staging `Originals` for the
     /// files it copies. Inside the transfer folder, so that moving a verified
     /// file into place is a same-volume rename.
-    public static func runRoot(inTransfer transferRoot: URL, runID: UUID) -> URL {
+    public static func runsFolder(inTransfer transferRoot: URL) -> URL {
         transferRoot.appending(path: runsFolderRelativePath, directoryHint: .isDirectory)
-            .appending(path: runID.uuidString, directoryHint: .isDirectory)
+    }
+
+    public static func runRoot(inTransfer transferRoot: URL, runID: UUID) -> URL {
+        runsFolder(inTransfer: transferRoot).appending(path: runID.uuidString, directoryHint: .isDirectory)
     }
 
     public static func runManifestURL(inRun runRoot: URL) -> URL {
