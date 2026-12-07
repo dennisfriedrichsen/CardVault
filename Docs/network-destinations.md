@@ -354,9 +354,12 @@ share whose server has gone away blocks in the kernel indefinitely rather than f
 yanked USB drive does. `Task.checkCancellation()` is checked *between* chunks, so a thread parked
 inside one `read` cannot see a Stop until the mount unwedges, and there is no distinct "the share
 stopped responding" state. What has been done is narrower: the existence checks behind Reveal Manifest
-no longer run on the main actor, where a stalled mount turns into a beachball with no way out. Volume
-identity is still resolved on the main actor, and blocks there exactly as the URL resource reads
-already did.
+no longer run on the main actor, where a stalled mount turns into a beachball with no way out, and
+neither do volume identity, preflight, or the scan for mounted volumes. Those run through `MountIO`, on a
+queue of their own rather than the cooperative pool, so a handful of stalled reads cannot starve every
+other task either. A selection whose volume has not answered shows as being checked, no plan is made
+from it, and after half a second the headline says the chosen volumes are being checked
+(`checkingVolumes`).
 
 **Bookmarks across unmount and remount.** Whether an app-scoped security bookmark to a share resolves
 after the share is unmounted and remounted, and after a reboot, is untested — as is whether resolving
