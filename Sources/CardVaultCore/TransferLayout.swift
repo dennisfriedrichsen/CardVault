@@ -49,6 +49,37 @@ public struct TransferLayout: Sendable, Hashable {
         staging.appending(path: manifestRelativePath)
     }
 
+    // MARK: Incremental runs
+
+    /// Where a later run that adds files to a finished transfer folder keeps
+    /// everything it writes, until each verified file is moved into the folder's
+    /// own `Originals`. Reserved ahead of the feature (#99, decided in #126) so
+    /// that builds which cannot add to a folder already leave this alone: they
+    /// look for manifests only at a transfer root and for staging only at a
+    /// destination root, and this is neither.
+    public static let runsFolderRelativePath = ".cardvault/runs"
+
+    /// Not `transfer-manifest.json`, so that nothing searching a drive for
+    /// transfers by file name mistakes one run for a whole transfer.
+    public static let runManifestFileName = "run-manifest.json"
+
+    /// One run's own folder: its manifest, and the staging `Originals` for the
+    /// files it copies. Inside the transfer folder, so that moving a verified
+    /// file into place is a same-volume rename.
+    public static func runRoot(inTransfer transferRoot: URL, runID: UUID) -> URL {
+        transferRoot.appending(path: runsFolderRelativePath, directoryHint: .isDirectory)
+            .appending(path: runID.uuidString, directoryHint: .isDirectory)
+    }
+
+    public static func runManifestURL(inRun runRoot: URL) -> URL {
+        runRoot.appending(path: runManifestFileName)
+    }
+
+    /// Returns nil for names this build did not write, as with staging names.
+    public static func runID(fromRunFolderName name: String) -> UUID? {
+        UUID(uuidString: name)
+    }
+
     /// Joins a relative path from a manifest onto a root, and hands it back only
     /// when the result stays inside that root.
     ///
