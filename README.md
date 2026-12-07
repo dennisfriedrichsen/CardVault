@@ -67,7 +67,7 @@ safe to erase.
 
 ## Build and test
 
-Open `CardVault.xcodeproj` in Xcode 26. The deployment target is macOS 26, Swift language mode is 6,
+Open `CardVault.xcodeproj` in Xcode 27. The deployment target is macOS 26, Swift language mode is 6,
 and complete strict-concurrency checking is enabled.
 
 ```sh

@@ -1,0 +1,62 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# A newer push to the same branch makes an in-flight run's result moot.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  swift-test:
+    name: swift test
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # The runner image carries several Xcodes and its default is not always the
+      # newest; the project is maintained against Xcode 27, so pick the highest
+      # installed rather than pinning a minor version that the image will retire.
+      - name: Select the newest Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+          swift --version
+
+      # --disable-sandbox: the tests create and mutate temporary directories.
+      # The opt-in suites stay out without any filtering here: ProgressBenchmark is
+      # compiled only under -DCARDVAULT_BENCHMARK, and the real-media, network and
+      # cache-probe suites are enabled only by environment variables CI never sets.
+      - name: Run tests
+        run: swift test --disable-sandbox
+
+  xcode-build:
+    name: xcodebuild
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select the newest Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+
+      # SwiftPM compiles the same sources, but not the project file, asset catalog or
+      # entitlements; this catches a broken app target. Signing is off because the
+      # runner has no identity, and an unsigned build still type-checks everything.
+      - name: Build the app
+        run: |
+          xcodebuild -project CardVault.xcodeproj -scheme CardVault \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
