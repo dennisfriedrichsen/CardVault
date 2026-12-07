@@ -193,6 +193,10 @@ So it:
 - never rewrites the original manifest, which no build rewrites once its transfer is finished;
 - still refuses a new transfer under the same name, as it does today.
 
-What 1.0 does not do is count the later runs' files. It understands everything it shows, but it
-does not say that more exists. `IncrementalLayoutTests` pins all of the above against the current
-code paths, so a change that starts walking into `.cardvault/runs/` fails a test.
+It does not read the later runs, but it does say they exist. History detail counts the folders
+under `.cardvault/runs/` that hold a `run-manifest.json`, on every reachable destination, and when
+there are any it says that a newer version of CardVault added files to the folder in that many
+runs, that only the original transfer is shown, and that nothing was changed. So a folder 1.1
+added to never reads as a smaller transfer than it is. `IncrementalLayoutTests` pins all of the
+above against the current code paths: a change that starts acting on anything under
+`.cardvault/runs/`, or stops reporting it, fails a test.
