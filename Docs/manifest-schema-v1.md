@@ -21,6 +21,27 @@ reread has to be one the finishing run performed: a resumed transfer rereads eve
 `skipped` destination file it did not already read itself, so no destination is finalized on the
 strength of a digest an earlier run recorded and this one never confirmed.
 
+## Compatibility promise
+
+Every manifest written to a drive is a document CardVault has to read for as long as the drive
+exists. As of 1.0, v1 is frozen: a change to it may only add an optional field that an older
+build can ignore, and every field already written keeps its name, type and meaning. Anything
+else — removing or renaming a field, changing a value's meaning, or making an optional field
+required — is schema v2, and a v2 build keeps reading v1.
+
+`CardVaultTests/Fixtures/Manifests` holds the manifests each release actually wrote: 0.1 through
+0.5.0, and the current shape, covering verified, partially successful, failed, interrupted,
+cancelled, conflict-paused and abandoned transfers, Preserve Card and Media Only, and local and
+network destinations. Each fixture is written by that release's own transfer coordinator, never by
+hand. `ManifestFixtureTests` decodes every one and checks its state, mode, per-destination
+outcomes and digests. It also checks that a manifest the current build saves back still carries
+every key the original did, and that each additive field below appears in some fixtures and is
+absent from others. Breaking the decoding of any shipped shape fails those tests.
+
+Two shapes predate the rules above. Manifests through 0.5.0 record `applicationVersion` as `"1.0"`
+(see above). 0.1 also offered a `customDestination` mode, removed in #53, which produced the same
+tree and manifest as Preserve Card; such a manifest reads as `preserveCard`.
+
 ## Duplicate and conflict classification
 
 A destination result may additionally carry a `conflict` value describing an existing file found at
@@ -177,7 +198,9 @@ other. Its `transferID` is the run's own UUID, its `files` list only the files t
 (copied, or skipped after a reread), and paths stay relative to the transfer folder's own
 `Originals`, so a run's paths read the same as the first run's. 1.1 adds one optional field,
 `addsToTransfer`, naming the `transferID` of the folder's original manifest. That is an additive
-v1 change, like `timestamps` or `networkOrigin`, so `schemaVersion` remains 1. A 1.1 reader shows a
+v1 change, like `timestamps` or `networkOrigin`, so `schemaVersion` remains 1. A fixture of that
+shape (`1.1-planned--incremental-run--run-manifest.json`, the one fixture not written by a
+release) shows today's decoder reads it. A 1.1 reader shows a
 folder as its original manifest followed by its run manifests in `createdAt` order. A run's
 staging lives inside the transfer folder, so moving a verified file into `Originals` is a
 same-volume rename, which never overwrites.

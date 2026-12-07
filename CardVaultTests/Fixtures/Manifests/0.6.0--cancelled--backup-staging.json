@@ -1,0 +1,211 @@
+{
+  "applicationVersion" : "0.6.0 (5)",
+  "createdAt" : "2026-12-07T23:24:14Z",
+  "destinations" : [
+    {
+      "id" : "5ED8A7B0-31B2-4623-897D-EA2765A070A2",
+      "label" : "Primary",
+      "volume" : {
+        "displayName" : "Archive",
+        "fileSystem" : "apfs",
+        "isLocal" : true,
+        "isRemovable" : false,
+        "resourceIdentifier" : "3845D30A-D0D1-4C72-A7AB-8012CB69654D",
+        "volumeUUID" : "3845D30A-D0D1-4C72-A7AB-8012CB69654D"
+      }
+    },
+    {
+      "id" : "EEB1F5EC-39D7-4B6A-A925-6F8F12AB596A",
+      "label" : "Backup",
+      "volume" : {
+        "displayName" : "Backup Drive",
+        "fileSystem" : "apfs",
+        "isLocal" : true,
+        "isRemovable" : false,
+        "resourceIdentifier" : "61D3E6CE-25A7-4366-B65A-79982C5D4FB8",
+        "volumeUUID" : "61D3E6CE-25A7-4366-B65A-79982C5D4FB8"
+      }
+    }
+  ],
+  "errors" : [
+    "Transfer cancelled at a safe file boundary."
+  ],
+  "files" : [
+    {
+      "byteCount" : 13,
+      "creationDate" : "2026-12-07T23:24:14Z",
+      "destinations" : [
+        "EEB1F5EC-39D7-4B6A-A925-6F8F12AB596A",
+        {
+          "copyState" : "copied",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "pending"
+        },
+        "5ED8A7B0-31B2-4623-897D-EA2765A070A2",
+        {
+          "copyState" : "copied",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "pending"
+        }
+      ],
+      "mediaKind" : "raw",
+      "modificationDate" : "2026-12-07T23:24:14Z",
+      "relativeDestinationPath" : "DCIM/100CANON/A0000001.CR3",
+      "relativeSourcePath" : "DCIM/100CANON/A0000001.CR3",
+      "sourceChecksum" : "ec9cd45f19d1fab25af0b895aafda4951276684bfaff920e3abb18172dfb963c"
+    },
+    {
+      "byteCount" : 12,
+      "creationDate" : "2026-12-07T23:24:14Z",
+      "destinations" : [
+        "5ED8A7B0-31B2-4623-897D-EA2765A070A2",
+        {
+          "copyState" : "copied",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "pending"
+        },
+        "EEB1F5EC-39D7-4B6A-A925-6F8F12AB596A",
+        {
+          "copyState" : "copied",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "pending"
+        }
+      ],
+      "mediaKind" : "sidecar",
+      "modificationDate" : "2026-12-07T23:24:14Z",
+      "relativeDestinationPath" : "DCIM/100CANON/A0000001.xmp",
+      "relativeSourcePath" : "DCIM/100CANON/A0000001.xmp",
+      "sourceChecksum" : "8b5e81287cf0c12f12d7cab9aacf9577b18fd9459af852a02608c2d4a52a2254"
+    },
+    {
+      "byteCount" : 14,
+      "creationDate" : "2026-12-07T23:24:14Z",
+      "destinations" : [
+        "EEB1F5EC-39D7-4B6A-A925-6F8F12AB596A",
+        {
+          "copyState" : "copying",
+          "verification" : "pending"
+        },
+        "5ED8A7B0-31B2-4623-897D-EA2765A070A2",
+        {
+          "copyState" : "copying",
+          "verification" : "pending"
+        }
+      ],
+      "mediaKind" : "jpeg",
+      "modificationDate" : "2026-12-07T23:24:14Z",
+      "relativeDestinationPath" : "DCIM/100CANON/B0000002.JPG",
+      "relativeSourcePath" : "DCIM/100CANON/B0000002.JPG",
+      "sourceChecksum" : "d1744807049a9e7254ce7425456e9d7758821518de83c2a2a436135f3b9605fc"
+    },
+    {
+      "byteCount" : 5,
+      "creationDate" : "2026-12-07T23:24:14Z",
+      "destinations" : [
+        "EEB1F5EC-39D7-4B6A-A925-6F8F12AB596A",
+        {
+          "copyState" : "pending",
+          "verification" : "pending"
+        },
+        "5ED8A7B0-31B2-4623-897D-EA2765A070A2",
+        {
+          "copyState" : "pending",
+          "verification" : "pending"
+        }
+      ],
+      "mediaKind" : "video",
+      "modificationDate" : "2026-12-07T23:24:14Z",
+      "relativeDestinationPath" : "DCIM/100CANON/C0000003.MP4",
+      "relativeSourcePath" : "DCIM/100CANON/C0000003.MP4"
+    },
+    {
+      "byteCount" : 7,
+      "creationDate" : "2026-12-07T23:24:14Z",
+      "destinations" : [
+        "5ED8A7B0-31B2-4623-897D-EA2765A070A2",
+        {
+          "copyState" : "pending",
+          "verification" : "pending"
+        },
+        "EEB1F5EC-39D7-4B6A-A925-6F8F12AB596A",
+        {
+          "copyState" : "pending",
+          "verification" : "pending"
+        }
+      ],
+      "mediaKind" : "jpeg",
+      "modificationDate" : "2026-12-07T23:24:14Z",
+      "relativeDestinationPath" : "DCIM/100CANON/Café.JPG",
+      "relativeSourcePath" : "DCIM/100CANON/Café.JPG"
+    },
+    {
+      "byteCount" : 0,
+      "creationDate" : "2026-12-07T23:24:14Z",
+      "destinations" : [
+        "EEB1F5EC-39D7-4B6A-A925-6F8F12AB596A",
+        {
+          "copyState" : "pending",
+          "verification" : "pending"
+        },
+        "5ED8A7B0-31B2-4623-897D-EA2765A070A2",
+        {
+          "copyState" : "pending",
+          "verification" : "pending"
+        }
+      ],
+      "mediaKind" : "jpeg",
+      "modificationDate" : "2026-12-07T23:24:14Z",
+      "relativeDestinationPath" : "DCIM/100CANON/EMPTY.JPG",
+      "relativeSourcePath" : "DCIM/100CANON/EMPTY.JPG"
+    },
+    {
+      "byteCount" : 15,
+      "creationDate" : "2026-12-07T23:24:14Z",
+      "destinations" : [
+        "EEB1F5EC-39D7-4B6A-A925-6F8F12AB596A",
+        {
+          "copyState" : "pending",
+          "verification" : "pending"
+        },
+        "5ED8A7B0-31B2-4623-897D-EA2765A070A2",
+        {
+          "copyState" : "pending",
+          "verification" : "pending"
+        }
+      ],
+      "mediaKind" : "other",
+      "modificationDate" : "2026-12-07T23:24:14Z",
+      "relativeDestinationPath" : "MISC/SETTINGS.DAT",
+      "relativeSourcePath" : "MISC/SETTINGS.DAT"
+    }
+  ],
+  "mode" : "preserveCard",
+  "schemaVersion" : 1,
+  "source" : {
+    "displayName" : "EOS_DIGITAL",
+    "fileSystem" : "exfat",
+    "isLocal" : true,
+    "isRemovable" : true,
+    "resourceIdentifier" : "72E0F0FE-BEA5-444F-8C5F-A9105079F215",
+    "volumeUUID" : "72E0F0FE-BEA5-444F-8C5F-A9105079F215"
+  },
+  "startedAt" : "2026-12-07T23:24:14Z",
+  "state" : "cancelled",
+  "transferID" : "C216A9BF-62BA-4574-81C3-1D7E79FA7DE4",
+  "transferName" : "2026-08-20 Shoot",
+  "warnings" : [
+
+  ]
+}
