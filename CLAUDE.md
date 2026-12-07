@@ -21,7 +21,7 @@ filtering on `"Fault injection and interruption reliability"` silently runs zero
 swift test --disable-sandbox --filter "CoreTests/stateMachineValid"
 ```
 
-Full app build and test through Xcode 26:
+Full app build and test through Xcode 27:
 
 ```sh
 xcodebuild -project CardVault.xcodeproj -scheme CardVault -destination 'platform=macOS' test
