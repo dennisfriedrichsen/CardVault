@@ -361,10 +361,11 @@ per destination: a destination waiting its turn behind a stalled one has no call
 outstanding, so a stalled backup never relabels a working primary. Stop says it lands once the share
 responds or is unmounted. The file in flight is already recorded as `copying`, so it is retried on
 resume and never taken as copied. When the share answers, the headline goes back to the phase the
-transfer is in. Local destinations are not watched. Separately, the existence checks behind Reveal Manifest
-no longer run on the main actor, where a stalled mount turns into a beachball with no way out. Volume
-identity is still resolved on the main actor, and blocks there exactly as the URL resource reads
-already did.
+transfer is in. Local destinations are not watched. The existence checks behind Reveal Manifest,
+volume identity, preflight, and the scan for mounted volumes all run through `MountIO`, on a queue of
+their own rather than the cooperative pool, so a stalled mount cannot turn into a beachball or starve
+other tasks. A selection whose volume has not answered shows as being checked, no plan is made from
+it, and after half a second the headline says the chosen volumes are being checked (`checkingVolumes`).
 
 **Bookmarks across unmount and remount.** Whether an app-scoped security bookmark to a share resolves
 after the share is unmounted and remounted, and after a reboot, is untested — as is whether resolving

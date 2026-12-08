@@ -141,17 +141,22 @@ struct TransferView: View {
         }
     }
 
-    private var canStart: Bool { model.preflight?.canProceed == true && !model.isWorking }
+    private var canStart: Bool { model.preflight?.canProceed == true && !model.isWorking && !model.isPreflightPending }
 
     private var startUnavailableReason: String? {
         if model.isWorking { return "CardVault is busy. Wait for the current operation to finish." }
-        if model.sourceVolume == nil { return "Choose a source before starting a transfer." }
+        if model.sourceURL == nil { return "Choose a source before starting a transfer." }
+        if model.isCheckingVolume(.source) { return "CardVault is still checking the source volume." }
         if model.scanResult == nil { return "The source has not been scanned yet." }
         if model.scanResult?.files.isEmpty == true { return "The source holds no transferable files." }
         if model.destinationURL == nil { return "Choose a primary destination before starting a transfer." }
+        if model.isCheckingVolume(.primary) || model.isCheckingVolume(.backup) {
+            return "CardVault is still checking the destination volumes."
+        }
         if model.transferName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "Give the transfer a name before starting it."
         }
+        if model.isPreflightPending { return "CardVault is still checking the destinations." }
         if model.preflight?.canProceed != true { return "Preflight found a blocking problem. Resolve it to continue." }
         return nil
     }
@@ -272,7 +277,7 @@ private struct StepStrip: View {
                 ? .attention("No files")
                 : .done("\(result.files.count.formatted(.number)) files")
         }
-        if model.isWorking && model.sourceVolume != nil { return .active("Scanning…") }
+        if model.isWorking && model.sourceURL != nil { return .active("Scanning…") }
         return .waiting
     }
 
@@ -321,8 +326,7 @@ private struct SetupPanel: View {
                         Label(sourceText, systemImage: "sdcard")
                             .lineLimit(1).truncationMode(.middle)
                             .layoutPriority(1)
-                            .accessibilityLabel(model.sourceVolume.map { "Source: \($0.displayName), \($0.fileSystem)" }
-                                                ?? "Source: none selected")
+                            .accessibilityLabel("Source: \(sourceText)")
                         Spacer(minLength: 4)
                         Button("Choose…") { model.chooseSource() }
                             .accessibilityLabel("Choose source")
@@ -367,8 +371,11 @@ private struct SetupPanel: View {
     }
 
     private var sourceText: String {
-        guard let source = model.sourceVolume else { return "No source selected" }
-        return "\(source.displayName) · \(source.fileSystem)"
+        if let source = model.sourceVolume { return "\(source.displayName) · \(source.fileSystem)" }
+        // Chosen, but its volume has not answered yet. Not "unidentified": nothing
+        // is known about it either way until the lookup returns.
+        if let url = model.sourceURL { return "\(url.lastPathComponent) · Checking the volume…" }
+        return "No source selected"
     }
 }
 
@@ -553,6 +560,9 @@ private struct DestinationsPanel: View {
                 return ("Copying…", "doc.on.doc", StatusTone.inProgress.color)
             }
             return ("Verifying…", "checkmark.shield", StatusTone.inProgress.color)
+        }
+        if model.isCheckingVolume(role == .primary ? .primary : .backup) {
+            return ("Checking the volume…", "hourglass", .secondary)
         }
         let label = role == .primary ? "Primary" : "Backup"
         if let preflight = model.preflight?.destinations.first(where: { $0.label == label }) {

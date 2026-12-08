@@ -14,6 +14,7 @@ public enum PrincipalUIState: String, CaseIterable, Sendable {
     case sourceDetected
     case scanning
     case noTransferableFiles
+    case checkingVolumes
     case ready
     case preflightWarning
     case preflightBlocked
@@ -121,6 +122,15 @@ extension StatusPresentation {
                 symbolName: "questionmark.folder",
                 tone: .attention,
                 announcement: "No transferable files were found. The source was left unchanged.")
+        case .checkingVolumes:
+            StatusPresentation(
+                state: state,
+                title: "Checking the chosen volumes…",
+                detail: "A transfer can start once each volume has said what it is and how much room it has. "
+                    + "A network share that has stopped responding keeps this waiting until it answers.",
+                symbolName: "externaldrive.badge.questionmark",
+                tone: .inProgress,
+                announcement: "Checking the chosen volumes. The transfer can start once they answer.")
         case .ready:
             StatusPresentation(
                 state: state,

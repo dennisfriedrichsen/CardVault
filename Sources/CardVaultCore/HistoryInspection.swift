@@ -116,16 +116,33 @@ public struct HistoryDetail: Sendable, Identifiable {
     /// Why the authoritative record could not be consulted, when it could not be.
     public let manifestUnavailableReason: String?
     public let discrepancies: [HistoryDiscrepancy]
+    /// Runs a newer CardVault recorded after this transfer, adding files to its
+    /// folder (`TransferLayout.runsFolderRelativePath`). This build reads none
+    /// of them, so it counts them in order to say so.
+    public let laterRunCount: Int
 
     public init(entry: TransferHistoryEntry, destinations: [HistoryDestinationStatus],
                 manifest: TransferManifest?, manifestURL: URL?,
-                manifestUnavailableReason: String?, discrepancies: [HistoryDiscrepancy]) {
+                manifestUnavailableReason: String?, discrepancies: [HistoryDiscrepancy],
+                laterRunCount: Int = 0) {
         self.entry = entry
         self.destinations = destinations
         self.manifest = manifest
         self.manifestURL = manifestURL
         self.manifestUnavailableReason = manifestUnavailableReason
         self.discrepancies = discrepancies
+        self.laterRunCount = laterRunCount
+    }
+
+    /// Everything shown here is true of the transfer that created the folder,
+    /// but a folder a newer version added to holds more than that transfer.
+    /// Without this, the counts would read as the whole folder.
+    public var laterRunsNote: String? {
+        guard laterRunCount > 0 else { return nil }
+        let runs = laterRunCount == 1 ? "1 later run" : "\(laterRunCount) later runs"
+        return "A newer version of CardVault added files to this transfer's folder in \(runs). "
+            + "This version shows only the original transfer; the files those runs added, and their "
+            + "verification, are recorded on the destination but not shown here. Nothing was changed."
     }
 
     public var availableDestinations: [HistoryDestinationStatus] {
@@ -227,9 +244,26 @@ public actor TransferHistoryInspector {
         } else {
             reason = "None of this transfer's destinations are connected."
         }
+        // A run may have added to one destination's folder and not another's,
+        // so every reachable copy is counted and the most is reported.
+        let laterRuns = destinations.compactMap(\.transferRoot).map(laterRunCount(in:)).max() ?? 0
         return HistoryDetail(entry: entry, destinations: destinations, manifest: manifest,
                              manifestURL: manifestURL, manifestUnavailableReason: reason,
-                             discrepancies: manifest.map { compare(entry: entry, to: $0) } ?? [])
+                             discrepancies: manifest.map { compare(entry: entry, to: $0) } ?? [],
+                             laterRunCount: laterRuns)
+    }
+
+    /// Counts run folders by their manifests, never by folder names alone: an
+    /// empty or stray folder is not evidence that anything was added.
+    private func laterRunCount(in transferRoot: URL) -> Int {
+        let runs = TransferLayout.runsFolder(inTransfer: transferRoot)
+        let children = (try? fileManager.contentsOfDirectory(atPath: runs.path)) ?? []
+        return children.count { name in
+            guard let runID = TransferLayout.runID(fromRunFolderName: name) else { return false }
+            let manifest = TransferLayout.runManifestURL(inRun: TransferLayout.runRoot(inTransfer: transferRoot,
+                                                                                       runID: runID))
+            return fileManager.fileExists(atPath: manifest.path)
+        }
     }
 
     /// Rebuilds index entries from the manifests on connected drives. Used when

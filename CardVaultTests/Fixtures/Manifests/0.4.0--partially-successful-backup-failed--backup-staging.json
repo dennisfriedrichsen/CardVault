@@ -1,0 +1,266 @@
+{
+  "applicationVersion" : "1.0",
+  "completedAt" : "2026-12-07T23:21:11Z",
+  "createdAt" : "2026-12-07T23:21:10Z",
+  "destinations" : [
+    {
+      "id" : "1C281167-3F14-41D0-A2DF-4F518A8511FA",
+      "label" : "Primary",
+      "volume" : {
+        "displayName" : "Archive",
+        "fileSystem" : "apfs",
+        "isLocal" : true,
+        "isRemovable" : false,
+        "resourceIdentifier" : "DD60F898-A020-4009-BD6B-09819E8CDF73",
+        "volumeUUID" : "DD60F898-A020-4009-BD6B-09819E8CDF73"
+      }
+    },
+    {
+      "id" : "2E81F3DC-D7F1-49D4-A276-E340B2BB3009",
+      "label" : "Backup",
+      "volume" : {
+        "displayName" : "Backup Drive",
+        "fileSystem" : "apfs",
+        "isLocal" : true,
+        "isRemovable" : false,
+        "resourceIdentifier" : "62BEAC6F-E416-41BF-9A1B-DA153FC01973",
+        "volumeUUID" : "62BEAC6F-E416-41BF-9A1B-DA153FC01973"
+      }
+    }
+  ],
+  "errors" : [
+
+  ],
+  "files" : [
+    {
+      "byteCount" : 13,
+      "creationDate" : "2026-12-07T23:21:10Z",
+      "destinations" : [
+        "2E81F3DC-D7F1-49D4-A276-E340B2BB3009",
+        {
+          "copyState" : "failed",
+          "error" : "injected(CardVaultCore.FileSystemOperation.write, \"A0000001.CR3\")",
+          "verification" : "pending"
+        },
+        "1C281167-3F14-41D0-A2DF-4F518A8511FA",
+        {
+          "copyState" : "copied",
+          "destinationChecksum" : "ec9cd45f19d1fab25af0b895aafda4951276684bfaff920e3abb18172dfb963c",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "verified"
+        }
+      ],
+      "mediaKind" : "raw",
+      "modificationDate" : "2026-12-07T23:21:10Z",
+      "relativeDestinationPath" : "DCIM/100CANON/A0000001.CR3",
+      "relativeSourcePath" : "DCIM/100CANON/A0000001.CR3",
+      "sourceChecksum" : "ec9cd45f19d1fab25af0b895aafda4951276684bfaff920e3abb18172dfb963c"
+    },
+    {
+      "byteCount" : 12,
+      "creationDate" : "2026-12-07T23:21:10Z",
+      "destinations" : [
+        "2E81F3DC-D7F1-49D4-A276-E340B2BB3009",
+        {
+          "copyState" : "copied",
+          "destinationChecksum" : "8b5e81287cf0c12f12d7cab9aacf9577b18fd9459af852a02608c2d4a52a2254",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "verified"
+        },
+        "1C281167-3F14-41D0-A2DF-4F518A8511FA",
+        {
+          "copyState" : "copied",
+          "destinationChecksum" : "8b5e81287cf0c12f12d7cab9aacf9577b18fd9459af852a02608c2d4a52a2254",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "verified"
+        }
+      ],
+      "mediaKind" : "sidecar",
+      "modificationDate" : "2026-12-07T23:21:10Z",
+      "relativeDestinationPath" : "DCIM/100CANON/A0000001.xmp",
+      "relativeSourcePath" : "DCIM/100CANON/A0000001.xmp",
+      "sourceChecksum" : "8b5e81287cf0c12f12d7cab9aacf9577b18fd9459af852a02608c2d4a52a2254"
+    },
+    {
+      "byteCount" : 14,
+      "creationDate" : "2026-12-07T23:21:10Z",
+      "destinations" : [
+        "2E81F3DC-D7F1-49D4-A276-E340B2BB3009",
+        {
+          "copyState" : "copied",
+          "destinationChecksum" : "d1744807049a9e7254ce7425456e9d7758821518de83c2a2a436135f3b9605fc",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "verified"
+        },
+        "1C281167-3F14-41D0-A2DF-4F518A8511FA",
+        {
+          "copyState" : "copied",
+          "destinationChecksum" : "d1744807049a9e7254ce7425456e9d7758821518de83c2a2a436135f3b9605fc",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "verified"
+        }
+      ],
+      "mediaKind" : "jpeg",
+      "modificationDate" : "2026-12-07T23:21:10Z",
+      "relativeDestinationPath" : "DCIM/100CANON/B0000002.JPG",
+      "relativeSourcePath" : "DCIM/100CANON/B0000002.JPG",
+      "sourceChecksum" : "d1744807049a9e7254ce7425456e9d7758821518de83c2a2a436135f3b9605fc"
+    },
+    {
+      "byteCount" : 5,
+      "creationDate" : "2026-12-07T23:21:10Z",
+      "destinations" : [
+        "2E81F3DC-D7F1-49D4-A276-E340B2BB3009",
+        {
+          "copyState" : "copied",
+          "destinationChecksum" : "0cab1c9617404faf2b24e221e189ca5945813e14d3f766345b09ca13bbe28ffc",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "verified"
+        },
+        "1C281167-3F14-41D0-A2DF-4F518A8511FA",
+        {
+          "copyState" : "copied",
+          "destinationChecksum" : "0cab1c9617404faf2b24e221e189ca5945813e14d3f766345b09ca13bbe28ffc",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "verified"
+        }
+      ],
+      "mediaKind" : "video",
+      "modificationDate" : "2026-12-07T23:21:10Z",
+      "relativeDestinationPath" : "DCIM/100CANON/C0000003.MP4",
+      "relativeSourcePath" : "DCIM/100CANON/C0000003.MP4",
+      "sourceChecksum" : "0cab1c9617404faf2b24e221e189ca5945813e14d3f766345b09ca13bbe28ffc"
+    },
+    {
+      "byteCount" : 7,
+      "creationDate" : "2026-12-07T23:21:10Z",
+      "destinations" : [
+        "2E81F3DC-D7F1-49D4-A276-E340B2BB3009",
+        {
+          "copyState" : "copied",
+          "destinationChecksum" : "2fcf76a4c3c75b1fb5288d83d62dd114dc556d16fba206ab35d38bfe294a2857",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "verified"
+        },
+        "1C281167-3F14-41D0-A2DF-4F518A8511FA",
+        {
+          "copyState" : "copied",
+          "destinationChecksum" : "2fcf76a4c3c75b1fb5288d83d62dd114dc556d16fba206ab35d38bfe294a2857",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "verified"
+        }
+      ],
+      "mediaKind" : "jpeg",
+      "modificationDate" : "2026-12-07T23:21:10Z",
+      "relativeDestinationPath" : "DCIM/100CANON/Café.JPG",
+      "relativeSourcePath" : "DCIM/100CANON/Café.JPG",
+      "sourceChecksum" : "2fcf76a4c3c75b1fb5288d83d62dd114dc556d16fba206ab35d38bfe294a2857"
+    },
+    {
+      "byteCount" : 0,
+      "creationDate" : "2026-12-07T23:21:10Z",
+      "destinations" : [
+        "1C281167-3F14-41D0-A2DF-4F518A8511FA",
+        {
+          "copyState" : "copied",
+          "destinationChecksum" : "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "verified"
+        },
+        "2E81F3DC-D7F1-49D4-A276-E340B2BB3009",
+        {
+          "copyState" : "copied",
+          "destinationChecksum" : "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "verified"
+        }
+      ],
+      "mediaKind" : "jpeg",
+      "modificationDate" : "2026-12-07T23:21:10Z",
+      "relativeDestinationPath" : "DCIM/100CANON/EMPTY.JPG",
+      "relativeSourcePath" : "DCIM/100CANON/EMPTY.JPG",
+      "sourceChecksum" : "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "byteCount" : 15,
+      "creationDate" : "2026-12-07T23:21:10Z",
+      "destinations" : [
+        "2E81F3DC-D7F1-49D4-A276-E340B2BB3009",
+        {
+          "copyState" : "copied",
+          "destinationChecksum" : "ac94024327f0a3f30629d363904d68ab869f1ef615de06010adb22abc0486182",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "verified"
+        },
+        "1C281167-3F14-41D0-A2DF-4F518A8511FA",
+        {
+          "copyState" : "copied",
+          "destinationChecksum" : "ac94024327f0a3f30629d363904d68ab869f1ef615de06010adb22abc0486182",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "verified"
+        }
+      ],
+      "mediaKind" : "other",
+      "modificationDate" : "2026-12-07T23:21:10Z",
+      "relativeDestinationPath" : "MISC/SETTINGS.DAT",
+      "relativeSourcePath" : "MISC/SETTINGS.DAT",
+      "sourceChecksum" : "ac94024327f0a3f30629d363904d68ab869f1ef615de06010adb22abc0486182"
+    }
+  ],
+  "mode" : "preserveCard",
+  "schemaVersion" : 1,
+  "source" : {
+    "displayName" : "EOS_DIGITAL",
+    "fileSystem" : "exfat",
+    "isLocal" : true,
+    "isRemovable" : true,
+    "resourceIdentifier" : "460CEEA7-0CEB-4C50-969E-4FE6BB792687",
+    "volumeUUID" : "460CEEA7-0CEB-4C50-969E-4FE6BB792687"
+  },
+  "startedAt" : "2026-12-07T23:21:10Z",
+  "state" : "partiallySuccessful",
+  "transferID" : "9EF75C0B-9D41-4198-A293-B65DAEC25CE0",
+  "transferName" : "2026-08-20 Shoot",
+  "warnings" : [
+
+  ]
+}
