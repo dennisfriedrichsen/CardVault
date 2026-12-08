@@ -94,6 +94,7 @@ struct HistoryDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 header
                 if let note = detail.authorityNote { authorityBanner(note) }
+                if let note = detail.laterRunsNote { laterRunsBanner(note) }
                 if !detail.discrepancies.isEmpty { discrepancyTable }
                 summary
                 if !entry.warnings.isEmpty { warnings }
@@ -128,6 +129,15 @@ struct HistoryDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             .accessibilityLabel("Manifest authority: \(note)")
+    }
+
+    private func laterRunsBanner(_ note: String) -> some View {
+        Label(note, systemImage: "square.stack.3d.up")
+            .font(.callout)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityLabel("Later runs: \(note)")
     }
 
     private var discrepancyTable: some View {

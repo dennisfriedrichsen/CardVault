@@ -21,6 +21,27 @@ reread has to be one the finishing run performed: a resumed transfer rereads eve
 `skipped` destination file it did not already read itself, so no destination is finalized on the
 strength of a digest an earlier run recorded and this one never confirmed.
 
+## Compatibility promise
+
+Every manifest written to a drive is a document CardVault has to read for as long as the drive
+exists. As of 1.0, v1 is frozen: a change to it may only add an optional field that an older
+build can ignore, and every field already written keeps its name, type and meaning. Anything
+else — removing or renaming a field, changing a value's meaning, or making an optional field
+required — is schema v2, and a v2 build keeps reading v1.
+
+`CardVaultTests/Fixtures/Manifests` holds the manifests each release actually wrote: 0.1 through
+0.5.0, and the current shape, covering verified, partially successful, failed, interrupted,
+cancelled, conflict-paused and abandoned transfers, Preserve Card and Media Only, and local and
+network destinations. Each fixture is written by that release's own transfer coordinator, never by
+hand. `ManifestFixtureTests` decodes every one and checks its state, mode, per-destination
+outcomes and digests. It also checks that a manifest the current build saves back still carries
+every key the original did, and that each additive field below appears in some fixtures and is
+absent from others. Breaking the decoding of any shipped shape fails those tests.
+
+Two shapes predate the rules above. Manifests through 0.5.0 record `applicationVersion` as `"1.0"`
+(see above). 0.1 also offered a `customDestination` mode, removed in #53, which produced the same
+tree and manifest as Preserve Card; such a manifest reads as `preserveCard`.
+
 ## Duplicate and conflict classification
 
 A destination result may additionally carry a `conflict` value describing an existing file found at
@@ -143,3 +164,62 @@ save. A record that is behind therefore only
 ever claims less than is true: a finished copy still marked `copying` is copied again, and an
 unrecorded verification is read again. Recovery resumes from the destination whose record shows the
 most progress, and `copying` counts for none.
+
+## Incremental runs (decided for 1.1)
+
+Adding new files from a card to a transfer folder that already exists (#99) is planned for 1.1. Its
+on-disk shape is decided now (#126), before v1 is frozen at 1.0, so that 1.0 builds already do the
+safe thing with a folder that 1.1 has added to.
+
+**Decision: one manifest per run.** The folder's `.cardvault/transfer-manifest.json` stays the
+record of the run that created it and is never rewritten by a later run. Each later run gets its
+own folder inside the transfer folder, holding its own manifest and the staging for the files it
+copies:
+
+```
+<transfer name>/
+  Originals/…                                   every verified file, from every run
+  .cardvault/transfer-manifest.json             the first run, as written by it
+  .cardvault/runs/<run UUID>/run-manifest.json  one later run
+  .cardvault/runs/<run UUID>/Originals/…        that run's staging, emptied as files move into place
+```
+
+`TransferLayout` holds these paths (`runsFolderRelativePath`, `runRoot(inTransfer:runID:)`,
+`runManifestURL(inRun:)`), so the convention is spelled out in one place.
+
+The rejected option was a single manifest gaining an ordered list of runs. Every save rewrites the
+whole document, so each later run would rewrite every earlier run's verified records, and a damaged
+update or a bug in a later run could take them with it. A 1.0 build that decoded such a manifest
+would also drop the unknown `runs` key if it ever wrote the document back. One manifest per run
+keeps each run's record auditable on its own, and no later run writes to an earlier run's record.
+
+**What a run manifest holds.** A run manifest is a v1 document, decoded and validated like any
+other. Its `transferID` is the run's own UUID, its `files` list only the files that run handled
+(copied, or skipped after a reread), and paths stay relative to the transfer folder's own
+`Originals`, so a run's paths read the same as the first run's. 1.1 adds one optional field,
+`addsToTransfer`, naming the `transferID` of the folder's original manifest. That is an additive
+v1 change, like `timestamps` or `networkOrigin`, so `schemaVersion` remains 1. A fixture of that
+shape (`1.1-planned--incremental-run--run-manifest.json`, the one fixture not written by a
+release) shows today's decoder reads it. A 1.1 reader shows a
+folder as its original manifest followed by its run manifests in `createdAt` order. A run's
+staging lives inside the transfer folder, so moving a verified file into `Originals` is a
+same-volume rename, which never overwrites.
+
+**What a 1.0 build does with a folder 1.1 has added to.** It never finds a run manifest:
+duplicate lookup and history rebuild look only for `.cardvault/transfer-manifest.json` at a
+transfer root, and recovery looks only for `.cardvault-incomplete-` folders at a destination root.
+So it:
+
+- shows the first run exactly as it was recorded, with that run's files and counts;
+- never resumes, abandons, or cleans up a 1.1 run, including an interrupted one with files still
+  staged, because those files live under `.cardvault/runs/`, not in a staging folder at the root;
+- never rewrites the original manifest, which no build rewrites once its transfer is finished;
+- still refuses a new transfer under the same name, as it does today.
+
+It does not read the later runs, but it does say they exist. History detail counts the folders
+under `.cardvault/runs/` that hold a `run-manifest.json`, on every reachable destination, and when
+there are any it says that a newer version of CardVault added files to the folder in that many
+runs, that only the original transfer is shown, and that nothing was changed. So a folder 1.1
+added to never reads as a smaller transfer than it is. `IncrementalLayoutTests` pins all of the
+above against the current code paths: a change that starts acting on anything under
+`.cardvault/runs/`, or stops reporting it, fails a test.
