@@ -78,6 +78,9 @@ above the store: no error handling runs, nothing is tidied up, the record simply
 | Destination refusing to keep bytes it accepted (flush and close fail) | `CommitTests/commitFailureIsACopyFailure` |
 | Size check answered from a cached partial size | `CommitTests/fileSizeIsNeverCached` |
 | Destination attribute write refused after a good copy | `failedTimestampNeverFailsTheCopy` (in `TimestampTests.swift`) |
+| A network share that holds a write unanswered, then answers | `ResponsivenessTests/stalledBackupIsReported` |
+| Stop while a share holds a write unanswered | `ResponsivenessTests/stopDuringStall` |
+| A local destination holding a call (never reported as a stalled share) | `ResponsivenessTests/localDestinationIsNotWatched` |
 
 ## Notes on two of the harder cases
 

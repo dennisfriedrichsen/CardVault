@@ -352,14 +352,20 @@ blocked on.
 **A stalled hard mount.** macOS mounts NFS `hard` by default, so a read, write, or `stat` against a
 share whose server has gone away blocks in the kernel indefinitely rather than failing the way a
 yanked USB drive does. `Task.checkCancellation()` is checked *between* chunks, so a thread parked
-inside one `read` cannot see a Stop until the mount unwedges, and there is no distinct "the share
-stopped responding" state. What has been done is narrower: the existence checks behind Reveal Manifest
-no longer run on the main actor, where a stalled mount turns into a beachball with no way out, and
-neither do volume identity, preflight, or the scan for mounted volumes. Those run through `MountIO`, on a
-queue of their own rather than the cooperative pool, so a handful of stalled reads cannot starve every
-other task either. A selection whose volume has not answered shows as being checked, no plan is made
-from it, and after half a second the headline says the chosen volumes are being checked
-(`checkingVolumes`).
+inside one `read` cannot see a Stop until the mount unwedges. Interrupting that call is still out of
+reach; what CardVault now does is say so. Every blocking call against a destination — one open, one
+chunk, one flush, one manifest save — is recorded in `FileActivity` while it runs, and a network
+destination with a call outstanding for longer than `TransferTuning.stallThreshold` (15 s) is
+reported as not responding (`destinationNotResponding`, "<share> is not responding"). It is reported
+per destination: a destination waiting its turn behind a stalled one has no call of its own
+outstanding, so a stalled backup never relabels a working primary. Stop says it lands once the share
+responds or is unmounted. The file in flight is already recorded as `copying`, so it is retried on
+resume and never taken as copied. When the share answers, the headline goes back to the phase the
+transfer is in. Local destinations are not watched. The existence checks behind Reveal Manifest,
+volume identity, preflight, and the scan for mounted volumes all run through `MountIO`, on a queue of
+their own rather than the cooperative pool, so a stalled mount cannot turn into a beachball or starve
+other tasks. A selection whose volume has not answered shows as being checked, no plan is made from
+it, and after half a second the headline says the chosen volumes are being checked (`checkingVolumes`).
 
 **Bookmarks across unmount and remount.** Whether an app-scoped security bookmark to a share resolves
 after the share is unmounted and remounted, and after a reboot, is untested — as is whether resolving
