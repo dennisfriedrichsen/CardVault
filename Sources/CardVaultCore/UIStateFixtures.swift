@@ -17,6 +17,8 @@ public struct UIStateFixture: Sendable, Identifiable {
     public let sourcePath: String?
     public let destinationName: String?
     public let backupName: String?
+    /// Selections whose volume has not answered yet: "Source", "Primary", or "Backup".
+    public let volumesBeingChecked: Set<String>
     public let detectedVolumes: [MountedVolume]
     public let scan: ScanResult?
     public let preflight: PreflightResult?
@@ -53,6 +55,11 @@ extension UIStateFixture {
             return base(state, scan: nil, preflight: nil)
         case .noTransferableFiles:
             return base(state, scan: emptyScanResult, preflight: nil)
+        // The backup is a share that has stopped answering, so its lookup is still
+        // out and no preflight has run: the one state where a choice is on screen
+        // but nothing about it is known yet.
+        case .checkingVolumes:
+            return base(state, preflight: nil, volumesBeingChecked: ["Backup"])
         case .ready:
             return base(state, preflight: readyPreflight)
         case .preflightWarning:
@@ -468,10 +475,12 @@ extension UIStateFixture {
                              verificationProgress: TransferProgress? = nil,
                              isFinalizing: Bool = false,
                              outcome: TransferOutcome? = nil,
-                             recovery: RecoveryScan? = nil) -> UIStateFixture {
+                             recovery: RecoveryScan? = nil,
+                             volumesBeingChecked: Set<String> = []) -> UIStateFixture {
         UIStateFixture(state: state, transferName: "2026-08-26", mode: .preserveCard,
                        sourceVolume: sourceVolume, sourcePath: sourcePath,
                        destinationName: destinationName, backupName: backupName,
+                       volumesBeingChecked: volumesBeingChecked,
                        detectedVolumes: detectedVolumes, scan: scan, preflight: preflight,
                        copyProgress: copyProgress, verificationProgress: verificationProgress,
                        isFinalizing: isFinalizing, isWorking: Self.isWorking(in: state),

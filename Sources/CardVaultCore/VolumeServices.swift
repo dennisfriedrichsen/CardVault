@@ -13,13 +13,19 @@ public actor VolumeDiscoveryService {
         self.resolver = resolver
     }
 
-    public func mountedVolumes() -> [MountedVolume] {
-        let keys: [URLResourceKey] = [.volumeNameKey, .volumeUUIDStringKey, .volumeIsRemovableKey,
-                                      .volumeIsLocalKey, .volumeLocalizedFormatDescriptionKey]
-        let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: []) ?? []
-        return urls.map { url in
-            MountedVolume(url: url, identity: resolver.identity(for: url, defaultName: url.lastPathComponent))
-        }.sorted { $0.identity.displayName.localizedStandardCompare($1.identity.displayName) == .orderedAscending }
+    /// Every mounted volume is asked about, shares included, so one whose server
+    /// has stopped answering would hold the caller here; `MountIO` keeps that
+    /// off the cooperative pool.
+    public nonisolated func mountedVolumes() async -> [MountedVolume] {
+        let resolver = resolver
+        return await MountIO.run {
+            let keys: [URLResourceKey] = [.volumeNameKey, .volumeUUIDStringKey, .volumeIsRemovableKey,
+                                          .volumeIsLocalKey, .volumeLocalizedFormatDescriptionKey]
+            let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: []) ?? []
+            return urls.map { url in
+                MountedVolume(url: url, identity: resolver.identity(for: url, defaultName: url.lastPathComponent))
+            }.sorted { $0.identity.displayName.localizedStandardCompare($1.identity.displayName) == .orderedAscending }
+        }
     }
 }
 
