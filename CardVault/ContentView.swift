@@ -26,7 +26,10 @@ struct ContentView: View {
         }
         .task { await model.refresh() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
-            Task { await model.refreshDetectedVolumes() }
+            Task {
+                await model.refreshDetectedVolumes()
+                await model.refreshRecoveryIfPresented()
+            }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
             Task { await model.refreshDetectedVolumes() }

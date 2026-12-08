@@ -619,6 +619,15 @@ final class AppModel {
         isPresentingRecovery = !scan.isEmpty
     }
 
+    /// Recovery tells the user to mount a share or reconnect a drive, so the list
+    /// it is reading has to notice when they do. Only while it is on screen: a
+    /// transfer the user chose to decide on later must not reappear because some
+    /// unrelated volume mounted.
+    func refreshRecoveryIfPresented() async {
+        guard !isPosed, isPresentingRecovery, !isWorking else { return }
+        await discoverUnfinishedTransfers()
+    }
+
     func resume(_ transfer: RecoverableTransfer) {
         isWorking = true
         outcome = nil

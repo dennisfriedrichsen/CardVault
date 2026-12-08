@@ -168,9 +168,11 @@ private struct RecoverableTransferCard: View {
     private var volumes: some View {
         VStack(alignment: .leading, spacing: 4) {
             VolumeRow(label: "Source", name: transfer.source.recordedVolume.displayName,
+                      isShare: !transfer.source.recordedVolume.isLocal,
                       match: transfer.source.match, wasStale: transfer.source.bookmarkWasStale)
             ForEach(transfer.destinations) { destination in
                 VolumeRow(label: destination.label, name: destination.recordedVolume.displayName,
+                          isShare: !destination.recordedVolume.isLocal,
                           match: destination.match, wasStale: destination.bookmarkWasStale)
             }
         }
@@ -180,6 +182,8 @@ private struct RecoverableTransferCard: View {
 private struct VolumeRow: View {
     let label: String
     let name: String
+    /// A share is not "disconnected" when it is unmounted; it is waiting to be mounted.
+    let isShare: Bool
     let match: RecoveryVolumeMatch
     let wasStale: Bool
 
@@ -199,7 +203,7 @@ private struct VolumeRow: View {
         case .matched: wasStale ? "connected at a new location" : "connected"
         case .mismatched: "a different volume is mounted here"
         case .indeterminate: "connected, but its identity could not be confirmed"
-        case .unavailable: "not connected"
+        case .unavailable: isShare ? "share not mounted" : "not connected"
         }
     }
 
@@ -208,7 +212,7 @@ private struct VolumeRow: View {
         case .matched: "externaldrive.badge.checkmark"
         case .mismatched: "externaldrive.badge.xmark"
         case .indeterminate: "externaldrive.badge.questionmark"
-        case .unavailable: "externaldrive.badge.minus"
+        case .unavailable: isShare ? "network.slash" : "externaldrive.badge.minus"
         }
     }
 }
