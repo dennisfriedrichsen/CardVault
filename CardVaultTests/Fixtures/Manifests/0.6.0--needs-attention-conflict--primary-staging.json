@@ -1,0 +1,180 @@
+{
+  "applicationVersion" : "0.6.0 (5)",
+  "createdAt" : "2026-12-07T23:24:14Z",
+  "destinations" : [
+    {
+      "id" : "750DABD6-DF98-4ADD-9A87-AD2C555A5F85",
+      "label" : "Primary",
+      "volume" : {
+        "displayName" : "Archive",
+        "fileSystem" : "apfs",
+        "isLocal" : true,
+        "isRemovable" : false,
+        "resourceIdentifier" : "84E08D7F-5397-4FE2-AF86-4C7FD5C1E9C4",
+        "volumeUUID" : "84E08D7F-5397-4FE2-AF86-4C7FD5C1E9C4"
+      }
+    }
+  ],
+  "errors" : [
+
+  ],
+  "files" : [
+    {
+      "byteCount" : 13,
+      "creationDate" : "2026-12-07T23:24:14Z",
+      "destinations" : [
+        "750DABD6-DF98-4ADD-9A87-AD2C555A5F85",
+        {
+          "conflict" : "contentIdentical",
+          "copyState" : "skipped",
+          "destinationChecksum" : "ec9cd45f19d1fab25af0b895aafda4951276684bfaff920e3abb18172dfb963c",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "verified"
+        }
+      ],
+      "mediaKind" : "raw",
+      "modificationDate" : "2026-12-07T23:24:14Z",
+      "relativeDestinationPath" : "DCIM/100CANON/A0000001.CR3",
+      "relativeSourcePath" : "DCIM/100CANON/A0000001.CR3",
+      "sourceChecksum" : "ec9cd45f19d1fab25af0b895aafda4951276684bfaff920e3abb18172dfb963c"
+    },
+    {
+      "byteCount" : 12,
+      "creationDate" : "2026-12-07T23:24:14Z",
+      "destinations" : [
+        "750DABD6-DF98-4ADD-9A87-AD2C555A5F85",
+        {
+          "copyState" : "copied",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "pending"
+        }
+      ],
+      "mediaKind" : "sidecar",
+      "modificationDate" : "2026-12-07T23:24:14Z",
+      "relativeDestinationPath" : "DCIM/100CANON/A0000001.xmp",
+      "relativeSourcePath" : "DCIM/100CANON/A0000001.xmp",
+      "sourceChecksum" : "8b5e81287cf0c12f12d7cab9aacf9577b18fd9459af852a02608c2d4a52a2254"
+    },
+    {
+      "byteCount" : 14,
+      "creationDate" : "2026-12-07T23:24:14Z",
+      "destinations" : [
+        "750DABD6-DF98-4ADD-9A87-AD2C555A5F85",
+        {
+          "conflict" : "unrelatedFile",
+          "copyState" : "conflicted",
+          "error" : "A file CardVault did not write already exists at this path with different content.",
+          "verification" : "pending"
+        }
+      ],
+      "mediaKind" : "jpeg",
+      "modificationDate" : "2026-12-07T23:24:14Z",
+      "relativeDestinationPath" : "DCIM/100CANON/B0000002.JPG",
+      "relativeSourcePath" : "DCIM/100CANON/B0000002.JPG",
+      "sourceChecksum" : "d1744807049a9e7254ce7425456e9d7758821518de83c2a2a436135f3b9605fc"
+    },
+    {
+      "byteCount" : 5,
+      "creationDate" : "2026-12-07T23:24:14Z",
+      "destinations" : [
+        "750DABD6-DF98-4ADD-9A87-AD2C555A5F85",
+        {
+          "copyState" : "copied",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "pending"
+        }
+      ],
+      "mediaKind" : "video",
+      "modificationDate" : "2026-12-07T23:24:14Z",
+      "relativeDestinationPath" : "DCIM/100CANON/C0000003.MP4",
+      "relativeSourcePath" : "DCIM/100CANON/C0000003.MP4",
+      "sourceChecksum" : "0cab1c9617404faf2b24e221e189ca5945813e14d3f766345b09ca13bbe28ffc"
+    },
+    {
+      "byteCount" : 7,
+      "creationDate" : "2026-12-07T23:24:14Z",
+      "destinations" : [
+        "750DABD6-DF98-4ADD-9A87-AD2C555A5F85",
+        {
+          "copyState" : "copied",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "pending"
+        }
+      ],
+      "mediaKind" : "jpeg",
+      "modificationDate" : "2026-12-07T23:24:14Z",
+      "relativeDestinationPath" : "DCIM/100CANON/Café.JPG",
+      "relativeSourcePath" : "DCIM/100CANON/Café.JPG",
+      "sourceChecksum" : "2fcf76a4c3c75b1fb5288d83d62dd114dc556d16fba206ab35d38bfe294a2857"
+    },
+    {
+      "byteCount" : 0,
+      "creationDate" : "2026-12-07T23:24:14Z",
+      "destinations" : [
+        "750DABD6-DF98-4ADD-9A87-AD2C555A5F85",
+        {
+          "copyState" : "copied",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "pending"
+        }
+      ],
+      "mediaKind" : "jpeg",
+      "modificationDate" : "2026-12-07T23:24:14Z",
+      "relativeDestinationPath" : "DCIM/100CANON/EMPTY.JPG",
+      "relativeSourcePath" : "DCIM/100CANON/EMPTY.JPG",
+      "sourceChecksum" : "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "byteCount" : 15,
+      "creationDate" : "2026-12-07T23:24:14Z",
+      "destinations" : [
+        "750DABD6-DF98-4ADD-9A87-AD2C555A5F85",
+        {
+          "copyState" : "copied",
+          "timestamps" : {
+            "creationDate" : "applied",
+            "modificationDate" : "applied"
+          },
+          "verification" : "pending"
+        }
+      ],
+      "mediaKind" : "other",
+      "modificationDate" : "2026-12-07T23:24:14Z",
+      "relativeDestinationPath" : "MISC/SETTINGS.DAT",
+      "relativeSourcePath" : "MISC/SETTINGS.DAT",
+      "sourceChecksum" : "ac94024327f0a3f30629d363904d68ab869f1ef615de06010adb22abc0486182"
+    }
+  ],
+  "mode" : "preserveCard",
+  "schemaVersion" : 1,
+  "source" : {
+    "displayName" : "EOS_DIGITAL",
+    "fileSystem" : "exfat",
+    "isLocal" : true,
+    "isRemovable" : true,
+    "resourceIdentifier" : "8167E561-0AE8-41F7-A6C4-3922F32F50A5",
+    "volumeUUID" : "8167E561-0AE8-41F7-A6C4-3922F32F50A5"
+  },
+  "startedAt" : "2026-12-07T23:24:14Z",
+  "state" : "needsAttention",
+  "transferID" : "73DFA44E-70F9-42B4-B9F9-9B2565B6FF2F",
+  "transferName" : "2026-08-20 Shoot",
+  "warnings" : [
+    "Primary: DCIM/100CANON/B0000002.JPG — A file CardVault did not write already exists at this path with different content."
+  ]
+}
