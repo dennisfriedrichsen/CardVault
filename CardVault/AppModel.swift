@@ -12,6 +12,24 @@ final class AppModel {
     var sourceVolume: VolumeIdentity?
     var destinationURL: URL?
     var backupURL: URL?
+    /// Each chosen folder's volume identity, nil until its lookup returns. The
+    /// lookups run off the main actor: on a share whose server has stopped
+    /// answering, they block in the kernel until it comes back.
+    var destinationVolume: VolumeIdentity?
+    var backupVolume: VolumeIdentity?
+    enum VolumeRole: Hashable { case source, primary, backup }
+    /// One token per selection still being looked up. A lookup that returns
+    /// after the user chose another folder finds its token gone and is dropped,
+    /// so a slow answer about an old folder never lands on a new one.
+    private var volumeLookups: [VolumeRole: UUID] = [:]
+    func isCheckingVolume(_ role: VolumeRole) -> Bool { volumeLookups[role] != nil }
+    /// True while preflight for the current selections has not yet returned.
+    /// Start waits for it: a result for earlier selections says nothing about these.
+    private(set) var isPreflightPending = false
+    @ObservationIgnored private var preflightRun: UUID?
+    /// What the headline said before a slow check took it over, so a check that
+    /// ends without producing a preflight result hands the screen back unchanged.
+    @ObservationIgnored private var statusBeforeChecking: PrincipalUIState?
     var transferName = ""
     /// The mode outlives the launch it was chosen in, like the destination
     /// selections do. Written through on every change rather than at quit, so a
@@ -63,6 +81,13 @@ final class AppModel {
     var copyProgress: TransferProgress?
     var verificationProgress: TransferProgress?
     var isFinalizing = false
+    /// Network destinations whose share has left an operation unanswered past
+    /// the threshold, with the share's name. Per destination, so a stalled
+    /// backup never relabels the primary.
+    private(set) var unresponsiveDestinations: [String: String] = [:]
+    /// What the headline said before a stall took it over, so it can be handed
+    /// back unchanged when the share answers.
+    @ObservationIgnored private var statusBeforeStall: PrincipalUIState?
     var outcome: TransferOutcome?
     var history: [TransferHistoryEntry] = []
     /// History detail is loaded for the selected entry only, because assembling
@@ -104,11 +129,29 @@ final class AppModel {
     /// transfer they are trying to get out of.
     var stopUnavailableReason: String? {
         if !showsStopControl { return "No transfer is running." }
-        if isCancelling { return "CardVault is already stopping this transfer." }
+        if isCancelling {
+            if let names = unresponsiveNames {
+                return "CardVault is stopping this transfer. The stop lands once \(names) responds or is unmounted."
+            }
+            return "CardVault is already stopping this transfer."
+        }
         if isFinalizing {
             return "The transfer is being finalized. Stopping now would leave the destinations half-recorded, so it runs to the end."
         }
         return nil
+    }
+
+    /// Said beside Stop while a share is stalled: the stop is accepted, but the
+    /// call it has to wait for is in the kernel, so it lands only when that call
+    /// returns. A control that seems to do nothing reads as a hung app.
+    var stopDelayNote: String? {
+        guard let names = unresponsiveNames else { return nil }
+        return "Stop takes effect once \(names) responds or is unmounted. Verified files are kept and the source is not touched."
+    }
+
+    private var unresponsiveNames: String? {
+        guard !unresponsiveDestinations.isEmpty else { return nil }
+        return unresponsiveDestinations.values.sorted().formatted(.list(type: .and))
     }
 
     var canStopTransfer: Bool { stopUnavailableReason == nil }
@@ -177,6 +220,7 @@ final class AppModel {
         guard let url = chooseFolder(prompt: "Choose Primary Destination",
                                      initialDirectory: destinationURL ?? Self.defaultDestinationDirectory) else { return }
         destinationURL = url
+        resolveVolume(for: url, role: .primary)
         Task { try? await bookmarkStore.save(url: url, key: BookmarkKey.primary) }
         updatePreflight()
     }
@@ -184,11 +228,14 @@ final class AppModel {
         guard let url = chooseFolder(prompt: "Choose Backup Destination",
                                      initialDirectory: backupURL ?? destinationURL ?? Self.defaultDestinationDirectory) else { return }
         backupURL = url
+        resolveVolume(for: url, role: .backup)
         Task { try? await bookmarkStore.save(url: url, key: BookmarkKey.backup) }
         updatePreflight()
     }
     func removeBackup() {
         backupURL = nil
+        backupVolume = nil
+        volumeLookups[.backup] = nil
         backupAccess = nil
         // Removing the backup has to outlive the window: the next refresh
         // restores any empty selection from its saved bookmark, so leaving the
@@ -222,8 +269,33 @@ final class AppModel {
     }
 
     func updatePreflight() {
-        guard let plan = makePlan() else { preflight = nil; return }
-        let result = preflightService.validate(plan)
+        guard let plan = makePlan() else {
+            preflightRun = nil
+            isPreflightPending = false
+            preflight = nil
+            if status == .checkingVolumes, volumeLookups.isEmpty, let previous = statusBeforeChecking {
+                setStatus(previous)
+            }
+            return
+        }
+        // Preflight reads capacity and format at every destination, which can
+        // stall on a share as identity can, so it runs off the main actor too.
+        let run = UUID()
+        preflightRun = run
+        isPreflightPending = true
+        noteCheckingIfStillWaiting()
+        let service = preflightService
+        Task {
+            let result = await service.validated(plan)
+            // The selections changed while this ran; the newer run owns the answer.
+            guard preflightRun == run else { return }
+            preflightRun = nil
+            isPreflightPending = false
+            apply(result)
+        }
+    }
+
+    private func apply(_ result: PreflightResult) {
         preflight = result
         // Preflight describes the states before a transfer runs. It must never
         // overwrite the outcome of one that already has.
@@ -236,7 +308,8 @@ final class AppModel {
     }
 
     func beginTransfer() {
-        guard let plan = makePlan(), preflight?.canProceed == true, transferTask == nil else { return }
+        guard let plan = makePlan(), preflight?.canProceed == true, !isPreflightPending,
+              transferTask == nil else { return }
         isWorking = true
         isCancelling = false
         outcome = nil
@@ -255,9 +328,12 @@ final class AppModel {
                     + "be resumed automatically. Choosing the folders again before starting records them."
             }
             do {
-                outcome = try await coordinator.execute(plan: plan) { update in
+                outcome = try await coordinator.execute(plan: plan, progress: { update in
                     await self.receive(update)
-                }
+                }, responsiveness: { change in
+                    await self.receive(change)
+                })
+                clearStall()
                 isFinalizing = false
                 if outcome?.requiresConflictResolution == true {
                     // Paused, not finished: the card stays mounted because
@@ -268,12 +344,16 @@ final class AppModel {
                     await recordHistory(from: outcome)
                 }
             } catch is CancellationError {
+                clearStall()
                 setStatus(isCancelling ? .cancelled : .interrupted)
                 // Stopping leaves a resumable transfer on the drives, and the
                 // recovery sheet is already the app's answer to one. The
                 // decision is due now rather than at the next launch.
                 await discoverUnfinishedTransfers()
-            } catch { present(error, operation: "Transfer") }
+            } catch {
+                clearStall()
+                present(error, operation: "Transfer")
+            }
             isCancelling = false
             transferTask = nil
             isWorking = false
@@ -290,7 +370,12 @@ final class AppModel {
         isCancelling = true
         // The card is still being read while the coordinator unwinds, so the
         // warning that matters most has to survive the stop.
-        setStatus(.copying, message: "Stopping — do not remove card yet")
+        if let names = unresponsiveNames {
+            setStatus(.destinationNotResponding,
+                      message: "Stopping once \(names) responds or is unmounted — do not remove card yet")
+        } else {
+            setStatus(.copying, message: "Stopping — do not remove card yet")
+        }
         transferTask.cancel()
     }
 
@@ -304,17 +389,20 @@ final class AppModel {
         if sourceURL == nil, let access = try? await bookmarkStore.resolve(key: BookmarkKey.lastSource) {
             sourceAccess = access
             sourceURL = access.url
-            sourceVolume = volumeResolver.identity(for: access.url, defaultName: access.url.lastPathComponent, assumeRemovable: true)
+            sourceVolume = nil
+            resolveVolume(for: access.url, role: .source)
             transferName = transferName.isEmpty ? Self.defaultTransferName() : transferName
             scan()
         }
         if destinationURL == nil, let access = try? await bookmarkStore.resolve(key: BookmarkKey.primary) {
             primaryAccess = access
             destinationURL = access.url
+            resolveVolume(for: access.url, role: .primary)
         }
         if backupURL == nil, let access = try? await bookmarkStore.resolve(key: BookmarkKey.backup) {
             backupAccess = access
             backupURL = access.url
+            resolveVolume(for: access.url, role: .backup)
         }
         updatePreflight()
     }
@@ -403,6 +491,7 @@ final class AppModel {
         sourceAccess = nil
         sourceURL = nil
         sourceVolume = nil
+        volumeLookups[.source] = nil
         scanResult = nil
         preflight = nil
         copyProgress = nil
@@ -665,6 +754,35 @@ final class AppModel {
         await refreshHistoryDetail()
     }
 
+    private func receive(_ change: DestinationResponsiveness) {
+        if change.isResponding {
+            unresponsiveDestinations[change.label] = nil
+        } else {
+            unresponsiveDestinations[change.label] = change.volumeName
+        }
+        guard !isCancelling else {
+            if let names = unresponsiveNames {
+                setStatus(.destinationNotResponding,
+                          message: "Stopping once \(names) responds or is unmounted — do not remove card yet")
+            } else {
+                setStatus(.copying, message: "Stopping — do not remove card yet")
+            }
+            return
+        }
+        if let names = unresponsiveNames {
+            if status != .destinationNotResponding { statusBeforeStall = status }
+            setStatus(.destinationNotResponding, message: "\(names) is not responding — do not remove card yet")
+        } else if status == .destinationNotResponding {
+            setStatus(statusBeforeStall ?? .copying)
+            statusBeforeStall = nil
+        }
+    }
+
+    private func clearStall() {
+        unresponsiveDestinations = [:]
+        statusBeforeStall = nil
+    }
+
     private func receive(_ update: TransferProgress) {
         switch update.phase {
         case .copying: copyProgress = update
@@ -674,6 +792,17 @@ final class AppModel {
         // A stop has already said so in the header. A snapshot still in flight
         // behind it must not put the transfer back to "copying".
         guard !isCancelling else { return }
+        // Another destination may still be moving while one share is stalled;
+        // its progress must not paper over the stall. The phase it reached is
+        // what the header goes back to once the share answers.
+        guard unresponsiveDestinations.isEmpty else {
+            switch update.phase {
+            case .copying: statusBeforeStall = update.isPhaseComplete ? .copyCompleteVerificationPending : .copying
+            case .verifying: if copyProgress?.isPhaseComplete ?? true { statusBeforeStall = .verifying }
+            case .finalizing: statusBeforeStall = .finalizing
+            }
+            return
+        }
         switch update.phase {
         case .copying:
             // A copy at 100 percent is still not a success; verification decides.
@@ -714,24 +843,65 @@ final class AppModel {
     }
 
     private func makePlan() -> TransferPlan? {
-        guard let sourceURL, let sourceVolume, let scanResult, let destinationURL,
-              !transferName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        var destinations = [DestinationPlan(label: "Primary", rootPath: destinationURL.path,
-                                            volume: volumeResolver.identity(for: destinationURL,
-                                                                            defaultName: destinationURL.lastPathComponent))]
+        guard let destinationURL else { return nil }
+        var destinations = [DestinationSelection(label: "Primary", url: destinationURL, volume: destinationVolume)]
         if let backupURL {
-            destinations.append(.init(label: "Backup", rootPath: backupURL.path,
-                                      volume: volumeResolver.identity(for: backupURL, defaultName: backupURL.lastPathComponent)))
+            destinations.append(DestinationSelection(label: "Backup", url: backupURL, volume: backupVolume))
         }
-        return TransferPlan(name: transferName, mode: mode, sourceRootPath: sourceURL.path,
-                            sourceVolume: sourceVolume, files: scanResult.files, destinations: destinations)
+        return TransferPlan.assemble(name: transferName, mode: mode, sourceURL: sourceURL,
+                                     sourceVolume: sourceVolume, files: scanResult?.files,
+                                     destinations: destinations)
+    }
+
+    /// Looks up a chosen folder's volume identity off the main actor and
+    /// publishes it when it arrives. Until then the selection shows as being
+    /// checked, and no plan — so no preflight — is made from it.
+    private func resolveVolume(for url: URL, role: VolumeRole) {
+        switch role {
+        case .source: sourceVolume = nil
+        case .primary: destinationVolume = nil
+        case .backup: backupVolume = nil
+        }
+        let lookup = UUID()
+        volumeLookups[role] = lookup
+        noteCheckingIfStillWaiting()
+        let resolver = volumeResolver
+        Task {
+            let identity = await resolver.resolvedIdentity(for: url, defaultName: url.lastPathComponent,
+                                                           assumeRemovable: role == .source)
+            guard volumeLookups[role] == lookup else { return }
+            volumeLookups[role] = nil
+            switch role {
+            case .source: sourceVolume = identity
+            case .primary: destinationVolume = identity
+            case .backup: backupVolume = identity
+            }
+            updatePreflight()
+        }
+    }
+
+    /// A healthy drive answers in milliseconds, so the headline changes only for a
+    /// check still waiting after a moment: long enough that a working drive never
+    /// flickers it, short enough that a stalled share is named before it looks hung.
+    private func noteCheckingIfStillWaiting() {
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !volumeLookups.isEmpty || isPreflightPending, status != .checkingVolumes,
+                  outcome == nil, !isWorking, scanResult?.files.isEmpty == false else { return }
+            statusBeforeChecking = status
+            setStatus(.checkingVolumes)
+        }
     }
 
     private func selectSource(_ url: URL, knownVolume: VolumeIdentity? = nil) {
         sourceAccess = nil
         sourceURL = url
-        sourceVolume = knownVolume
-            ?? volumeResolver.identity(for: url, defaultName: url.lastPathComponent, assumeRemovable: true)
+        if let knownVolume {
+            volumeLookups[.source] = nil
+            sourceVolume = knownVolume
+        } else {
+            resolveVolume(for: url, role: .source)
+        }
         Task { try? await bookmarkStore.save(url: url, key: BookmarkKey.lastSource) }
         transferName = transferName.isEmpty ? Self.defaultTransferName() : transferName
         scan()
@@ -792,12 +962,17 @@ extension AppModel {
         sourceURL = fixture.sourcePath.map { URL(filePath: $0, directoryHint: .isDirectory) }
         destinationURL = fixture.destinationName.map { URL(filePath: "/Volumes/\($0)", directoryHint: .isDirectory) }
         backupURL = fixture.backupName.map { URL(filePath: "/Volumes/\($0)", directoryHint: .isDirectory) }
+        let roles: [String: VolumeRole] = ["Source": .source, "Primary": .primary, "Backup": .backup]
+        volumeLookups = Dictionary(uniqueKeysWithValues: fixture.volumesBeingChecked.compactMap { roles[$0] }.map { ($0, UUID()) })
         detectedVolumes = fixture.detectedVolumes
         scanResult = fixture.scan
         preflight = fixture.preflight
         copyProgress = fixture.copyProgress
         verificationProgress = fixture.verificationProgress
         isFinalizing = fixture.isFinalizing
+        unresponsiveDestinations = Dictionary(uniqueKeysWithValues: fixture.unresponsiveDestinations.map {
+            ($0, $0 == "Backup" ? fixture.backupName ?? $0 : fixture.destinationName ?? $0)
+        })
         isWorking = fixture.isWorking
         outcome = fixture.outcome
         recovery = fixture.recovery

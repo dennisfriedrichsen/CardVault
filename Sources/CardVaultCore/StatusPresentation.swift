@@ -14,12 +14,14 @@ public enum PrincipalUIState: String, CaseIterable, Sendable {
     case sourceDetected
     case scanning
     case noTransferableFiles
+    case checkingVolumes
     case ready
     case preflightWarning
     case preflightBlocked
     case copying
     case copyCompleteVerificationPending
     case verifying
+    case destinationNotResponding
     case finalizing
     case verified
     case verifiedNetworkOnly
@@ -120,6 +122,15 @@ extension StatusPresentation {
                 symbolName: "questionmark.folder",
                 tone: .attention,
                 announcement: "No transferable files were found. The source was left unchanged.")
+        case .checkingVolumes:
+            StatusPresentation(
+                state: state,
+                title: "Checking the chosen volumes…",
+                detail: "A transfer can start once each volume has said what it is and how much room it has. "
+                    + "A network share that has stopped responding keeps this waiting until it answers.",
+                symbolName: "externaldrive.badge.questionmark",
+                tone: .inProgress,
+                announcement: "Checking the chosen volumes. The transfer can start once they answer.")
         case .ready:
             StatusPresentation(
                 state: state,
@@ -169,6 +180,16 @@ extension StatusPresentation {
                 symbolName: "checkmark.shield",
                 tone: .inProgress,
                 announcement: "Verifying copied files. Do not remove the card yet.")
+        case .destinationNotResponding:
+            StatusPresentation(
+                state: state,
+                title: "A network destination is not responding — do not remove card yet",
+                detail: "The share has left a file operation unanswered. CardVault cannot interrupt it; the "
+                    + "transfer continues when the share answers, and Stop takes effect then or once the share "
+                    + "is unmounted. Nothing in flight is recorded as copied.",
+                symbolName: "wifi.exclamationmark",
+                tone: .attention,
+                announcement: "A network destination is not responding. Do not remove the card yet.")
         case .finalizing:
             StatusPresentation(
                 state: state,

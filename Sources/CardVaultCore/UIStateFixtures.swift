@@ -17,12 +17,16 @@ public struct UIStateFixture: Sendable, Identifiable {
     public let sourcePath: String?
     public let destinationName: String?
     public let backupName: String?
+    /// Selections whose volume has not answered yet: "Source", "Primary", or "Backup".
+    public let volumesBeingChecked: Set<String>
     public let detectedVolumes: [MountedVolume]
     public let scan: ScanResult?
     public let preflight: PreflightResult?
     public let copyProgress: TransferProgress?
     public let verificationProgress: TransferProgress?
     public let isFinalizing: Bool
+    /// Destinations whose share has stopped answering, by label.
+    public let unresponsiveDestinations: Set<String>
     /// True for the states where CardVault is mid-operation. The UI hides actions
     /// it would only refuse, so a capture that got this wrong would show a
     /// screen the user never sees.
@@ -53,6 +57,11 @@ extension UIStateFixture {
             return base(state, scan: nil, preflight: nil)
         case .noTransferableFiles:
             return base(state, scan: emptyScanResult, preflight: nil)
+        // The backup is a share that has stopped answering, so its lookup is still
+        // out and no preflight has run: the one state where a choice is on screen
+        // but nothing about it is known yet.
+        case .checkingVolumes:
+            return base(state, preflight: nil, volumesBeingChecked: ["Backup"])
         case .ready:
             return base(state, preflight: readyPreflight)
         case .preflightWarning:
@@ -65,6 +74,10 @@ extension UIStateFixture {
             return base(state, copyProgress: copyCompleteProgress)
         case .verifying:
             return base(state, copyProgress: copyCompleteProgress, verificationProgress: verifyingProgress)
+        // The backup is a NAS share that stopped answering partway through the
+        // copy; the local primary is fine and is not relabelled.
+        case .destinationNotResponding:
+            return base(state, unresponsiveDestinations: ["Backup"], copyProgress: copyingProgress)
         case .finalizing:
             return base(state, copyProgress: copyCompleteProgress, verificationProgress: verifiedProgress,
                         isFinalizing: true)
@@ -464,17 +477,21 @@ extension UIStateFixture {
                              destinationName: String? = "Field Archive",
                              backupName: String? = "Backup Shuttle",
                              detectedVolumes: [MountedVolume] = [detectedCard],
+                             unresponsiveDestinations: Set<String> = [],
                              copyProgress: TransferProgress? = nil,
                              verificationProgress: TransferProgress? = nil,
                              isFinalizing: Bool = false,
                              outcome: TransferOutcome? = nil,
-                             recovery: RecoveryScan? = nil) -> UIStateFixture {
+                             recovery: RecoveryScan? = nil,
+                             volumesBeingChecked: Set<String> = []) -> UIStateFixture {
         UIStateFixture(state: state, transferName: "2026-08-26", mode: .preserveCard,
                        sourceVolume: sourceVolume, sourcePath: sourcePath,
                        destinationName: destinationName, backupName: backupName,
+                       volumesBeingChecked: volumesBeingChecked,
                        detectedVolumes: detectedVolumes, scan: scan, preflight: preflight,
                        copyProgress: copyProgress, verificationProgress: verificationProgress,
-                       isFinalizing: isFinalizing, isWorking: Self.isWorking(in: state),
+                       isFinalizing: isFinalizing, unresponsiveDestinations: unresponsiveDestinations,
+                       isWorking: Self.isWorking(in: state),
                        outcome: outcome, recovery: recovery)
     }
 
@@ -482,7 +499,8 @@ extension UIStateFixture {
     /// than passed in, so a fixture cannot claim to be copying while idle.
     private static func isWorking(in state: PrincipalUIState) -> Bool {
         switch state {
-        case .scanning, .copying, .copyCompleteVerificationPending, .verifying, .finalizing: true
+        case .scanning, .copying, .copyCompleteVerificationPending, .verifying, .destinationNotResponding,
+             .finalizing: true
         default: false
         }
     }

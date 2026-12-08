@@ -25,6 +25,8 @@ let package = Package(
             name: "CardVaultCoreTests",
             dependencies: ["CardVaultCore"],
             path: "CardVaultTests",
+            // Read through #filePath, so they are never bundled resources here.
+            exclude: ["Fixtures"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         )
     ]

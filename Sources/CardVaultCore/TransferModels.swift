@@ -4,6 +4,20 @@ public enum TransferMode: String, Codable, CaseIterable, Sendable {
     case preserveCard
     case mediaOnly
 
+    /// 0.1 offered a Custom Destination mode that produced the same tree and the
+    /// same manifest as Preserve Card, and #53 removed it. Manifests 0.1 wrote
+    /// with it are still on drives, and recovery and history have to read them;
+    /// reading them as the transfer they actually made is the truthful answer.
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        if raw == "customDestination" { self = .preserveCard; return }
+        guard let mode = TransferMode(rawValue: raw) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "Unknown transfer mode \(raw)"))
+        }
+        self = mode
+    }
+
     public var title: String {
         switch self {
         case .preserveCard: "Preserve Card"

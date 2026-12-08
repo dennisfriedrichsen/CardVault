@@ -51,6 +51,14 @@ public struct TransferTuning: Sendable, Equatable {
     public var localManifestBatchFiles: Int
     /// Most bytes a local destination's manifest may fall behind by.
     public var localManifestBatchBytes: Int64
+    /// How long one operation on a network destination may stay unanswered
+    /// before that destination is reported as not responding. Long enough that
+    /// a share spinning up a disk or renegotiating a session is not called
+    /// stalled; short enough that the report comes before the user decides the
+    /// app has hung.
+    public var stallThreshold: TimeInterval
+    /// How often network destinations are checked against `stallThreshold`.
+    public var stallCheckInterval: TimeInterval
 
     public init(progressInterval: TimeInterval = 0.2,
                 rateWindow: TimeInterval = 5,
@@ -63,7 +71,9 @@ public struct TransferTuning: Sendable, Equatable {
                 networkManifestBatchFiles: Int = 16,
                 networkManifestBatchBytes: Int64 = 512 * 1_048_576,
                 localManifestBatchFiles: Int = 64,
-                localManifestBatchBytes: Int64 = 512 * 1_048_576) {
+                localManifestBatchBytes: Int64 = 512 * 1_048_576,
+                stallThreshold: TimeInterval = 15,
+                stallCheckInterval: TimeInterval = 1) {
         self.progressInterval = progressInterval
         self.rateWindow = rateWindow
         self.rateSampleInterval = rateSampleInterval
@@ -76,6 +86,8 @@ public struct TransferTuning: Sendable, Equatable {
         self.networkManifestBatchBytes = max(1, networkManifestBatchBytes)
         self.localManifestBatchFiles = max(1, localManifestBatchFiles)
         self.localManifestBatchBytes = max(1, localManifestBatchBytes)
+        self.stallThreshold = max(0, stallThreshold)
+        self.stallCheckInterval = max(0.001, stallCheckInterval)
     }
 
     public static let `default` = TransferTuning()

@@ -49,7 +49,8 @@ struct ContentView: View {
                     Button("Stop Transfer", systemImage: "stop.circle.fill") { model.cancelTransfer() }
                         .disabled(!model.canStopTransfer)
                         .keyboardShortcut(".", modifiers: .command)
-                        .help(model.stopUnavailableReason ?? "Stop the transfer (Command-Period). Verified files are kept and the source is not touched.")
+                        .help(model.stopUnavailableReason ?? model.stopDelayNote
+                              ?? "Stop the transfer (Command-Period). Verified files are kept and the source is not touched.")
                 } else {
                     Button("Start Transfer", systemImage: "arrow.right.circle.fill") { model.beginTransfer() }
                         .disabled(model.preflight?.canProceed != true || model.isWorking)
